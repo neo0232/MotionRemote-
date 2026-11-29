@@ -1,6 +1,6 @@
 # MediaRemote
 
-Controla los reproductores de tu PC con Windows desde el celular: play/pausa, anterior/siguiente, ±10 s, volumen exacto, silencio y atajos (espacio, flechas, pantalla completa, Esc…). Funciona con Spotify, YouTube en el navegador, VLC y cualquier app que responda a las teclas multimedia.
+Controla los reproductores de tu PC con Windows desde el celular: play/pausa, anterior/siguiente, ±10 s, volumen exacto, silencio, atajos (espacio, flechas, pantalla completa, Esc…), **trackpad** (mover, clic, clic derecho con 2 dedos, desplazar con 2 dedos, mantener para arrastrar) y **teclado en vivo** que se abre solo cuando el PC detecta un cuadro de búsqueda o texto enfocado (UI Automation). Funciona con Spotify, YouTube en el navegador, VLC y cualquier app que responda a las teclas multimedia.
 
 - `android/` — app Android (WebView + interfaz Motion Kit: cristal, tab bar *wave*, slider con resorte, PIN con OTP líquido).
 - `pc-server/` — servidor Python para Windows (teclas multimedia; `pycaw` para volumen exacto y `winsdk` para título/artista).

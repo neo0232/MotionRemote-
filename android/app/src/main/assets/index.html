@@ -75,6 +75,31 @@
       </div>
     </section>
 
+    <!-- ============ TRACKPAD ============ -->
+    <section class="mk-vview view view--pad" data-mk-view-id="pad">
+      <div class="vhead vhead--row" data-mk-i>
+        <div><h2>Trackpad</h2><p>1 dedo mueve · toca = clic · 2 dedos desplazan</p></div>
+        <div class="mk-vglass mk-seg" id="sensSeg"><button class="mk-seg__btn">Lento</button><button class="mk-seg__btn is-active">Normal</button><button class="mk-seg__btn">Rápido</button></div>
+      </div>
+
+      <div class="pad mk-vglass" id="pad" data-mk-i>
+        <div class="pad__grid"></div>
+        <span class="pad__hint" id="padHint">Toca con 2 dedos para clic derecho<br>Mantén pulsado para arrastrar</span>
+        <span class="pad__badge" id="padBadge"></span>
+      </div>
+
+      <div class="padbtns" data-mk-i>
+        <button class="pbtn" data-mouse="l" aria-label="Clic izquierdo"><span>Izquierdo</span></button>
+        <button class="pbtn" data-mouse="r" aria-label="Clic derecho"><span>Derecho</span></button>
+      </div>
+
+      <div class="padtools" data-mk-i>
+        <button class="mk-vglass ptool" id="kbOpen"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg><span>Teclado</span></button>
+        <button class="mk-vglass ptool" id="searchKey"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><span>Buscar <kbd>/</kbd></span></button>
+        <button class="mk-vglass ptool" id="dblClick"><svg viewBox="0 0 24 24"><path d="M9 9V5a3 3 0 0 1 6 0v4"/><rect x="6" y="9" width="12" height="12" rx="6"/><path d="M12 9v4"/></svg><span>Doble clic</span></button>
+      </div>
+    </section>
+
     <!-- ============ TECLAS ============ -->
     <section class="mk-vview view" data-mk-view-id="keys">
       <div class="vhead" data-mk-i><h2>Atajos</h2><p>Se envían a la ventana activa del PC</p></div>
@@ -117,6 +142,11 @@
         <div id="otp"></div>
       </div>
 
+      <div class="mk-vglass card setting" data-mk-i>
+        <div><b>Teclado automático</b><small>Abre el teclado del celular cuando tocas un cuadro de búsqueda o texto en el PC</small></div>
+        <button class="switch" id="autoKb" aria-pressed="true" aria-label="Teclado automático"><span></span></button>
+      </div>
+
       <div class="mk-vglass card help" data-mk-i>
         <h4>¿Primera vez?</h4>
         <ol>
@@ -130,9 +160,22 @@
 
   <nav class="mk-tabbar tabs" id="tabs">
     <button class="mk-tab is-active" data-view="player"><svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span>Reproductor</span></button>
+    <button class="mk-tab" data-view="pad"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M4 15h16M12 15v6"/></svg><span>Trackpad</span></button>
     <button class="mk-tab" data-view="keys"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg><span>Atajos</span></button>
     <button class="mk-tab" data-view="connect"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span class="mk-tab__badge" id="badge" hidden></span><span>Conexión</span></button>
   </nav>
+
+  <!-- Barra de teclado flotante: aparece al pulsar Teclado o cuando el PC detecta un cuadro de búsqueda -->
+  <div class="kbar" id="kbar" aria-hidden="true">
+    <div class="kbar__label" id="kbLabel"><span class="kbar__pulse"></span><span id="kbLabelText">Escribiendo en el PC</span></div>
+    <div class="kbar__row mk-vglass">
+      <svg viewBox="0 0 24 24" class="kbar__ico"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+      <input id="kbInput" type="text" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Escribe… se envía en vivo">
+      <button class="kbtn" id="kbBack" aria-label="Borrar"><svg viewBox="0 0 24 24"><path d="M21 5H9l-6 7 6 7h12z"/><path d="m17 9-6 6M11 9l6 6"/></svg></button>
+      <button class="kbtn kbtn--go" id="kbEnter" aria-label="Enter"><svg viewBox="0 0 24 24"><path d="M20 5v7a3 3 0 0 1-3 3H5"/><path d="m9 11-4 4 4 4"/></svg></button>
+      <button class="kbtn" id="kbClose" aria-label="Cerrar teclado"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+    </div>
+  </div>
 
   <div class="toast" id="toast" role="status"></div>
 </div>

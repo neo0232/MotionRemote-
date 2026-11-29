@@ -47,9 +47,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install pyinstaller pycaw
           pip install winsdk || echo "winsdk no disponible, se compila sin título/artista"
+          python -c "import comtypes.client as c; c.GetModule('UIAutomationCore.dll'); from comtypes.gen import UIAutomationClient; print('UIA ok')"
       - name: Compilar EXE
         working-directory: pc-server
-        run: pyinstaller --onefile --console --name MediaRemote-PC mediaremote_server.py
+        run: pyinstaller --onefile --console --name MediaRemote-PC --collect-submodules comtypes.gen mediaremote_server.py
       - uses: actions/upload-artifact@v4
         with:
           name: exe
