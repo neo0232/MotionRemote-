@@ -1,0 +1,96 @@
+name: Build MediaRemote
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  actions: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Llave de firma
+        run: base64 -d android/app/mediaremote.jks.b64 > android/app/mediaremote.jks
+      - name: Compilar APK
+        working-directory: android
+        run: gradle assembleRelease --no-daemon --stacktrace
+      - name: Renombrar
+        run: cp android/app/build/outputs/apk/release/app-release.apk MediaRemote.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: MediaRemote.apk
+
+  pc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Dependencias
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller pycaw
+          pip install winsdk || echo "winsdk no disponible, se compila sin título/artista"
+      - name: Compilar EXE
+        working-directory: pc-server
+        run: pyinstaller --onefile --console --name MediaRemote-PC mediaremote_server.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe
+          path: pc-server/dist/MediaRemote-PC.exe
+
+  release:
+    needs: [android, pc]
+    if: always() && needs.android.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - run: cp pc-server/mediaremote_server.py pc-server/iniciar.bat out/ && ls -la out
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: MediaRemote 1.0.${{ github.run_number }}
+          make_latest: true
+          fail_on_unmatched_files: false
+          body: |
+            **Celular:** instala `MediaRemote.apk`.
+            **PC (Windows):** abre `MediaRemote-PC.exe` (o `iniciar.bat` + `mediaremote_server.py` si tienes Python).
+            Mismo Wi-Fi → en el celular pulsa *Buscar en mi red* y escribe el PIN que muestra el PC.
+          files: |
+            out/MediaRemote.apk
+            out/MediaRemote-PC.exe
+            out/mediaremote_server.py
+            out/iniciar.bat
+
+  report-failure:
+    needs: [android, pc]
+    if: always() && (needs.android.result == 'failure' || needs.pc.result == 'failure')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Abrir issue con el log
+        run: |
+          gh run view ${{ github.run_id }} -R ${{ github.repository }} --log-failed | tail -150 > log.txt || true
+          { echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"; echo; echo '```'; cat log.txt; echo '```'; } > body.md
+          gh issue create -R ${{ github.repository }} --title "Build #${{ github.run_number }} falló" --body-file body.md

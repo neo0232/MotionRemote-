@@ -1,0 +1,40 @@
+plugins {
+    id 'com.android.application'
+}
+
+def runNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
+
+android {
+    namespace 'com.neo.mediaremote'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.neo.mediaremote'
+        minSdk 26
+        targetSdk 34
+        versionCode runNumber
+        versionName "1.0.${runNumber}"
+    }
+
+    signingConfigs {
+        release {
+            // Llave fija (repo privado) para que cada APK nuevo se instale encima del anterior.
+            storeFile file('mediaremote.jks')
+            storePassword 'mediaremote'
+            keyAlias 'mediaremote'
+            keyPassword 'mediaremote'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
