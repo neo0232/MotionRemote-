@@ -20,6 +20,7 @@ import os
 import queue
 import random
 import socket
+import struct
 import sys
 import threading
 import time
@@ -27,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 PORT = int(os.environ.get("MEDIAREMOTE_PORT", "8765"))
-VERSION = "1.2"
+VERSION = "1.3"
 IS_WIN = sys.platform == "win32"
 
 if IS_WIN:  # coordenadas en píxeles reales (pantallas con escala 125 %, 150 %…)
@@ -199,6 +200,246 @@ def frame_jpeg(width=960, quality=60):
         buf = io.BytesIO()
         img.convert("RGB").save(buf, "JPEG", quality=quality, optimize=False)
         return buf.getvalue(), sw, sh
+
+
+# ---------------------------------------------------------------- streaming a 60 fps
+# Captura: DXGI Desktop Duplication (dxcam, por GPU) → mss → Pillow.
+# Compresión: libjpeg-turbo (simplejpeg) → OpenCV → Pillow. Redimensionado con OpenCV.
+# Un solo hilo captura y comprime; cada cliente recibe siempre el fotograma más reciente.
+try:
+    import numpy as np
+except Exception:  # noqa: BLE001
+    np = None
+try:
+    import cv2  # type: ignore
+except Exception:  # noqa: BLE001
+    cv2 = None
+try:
+    import simplejpeg  # type: ignore
+except Exception:  # noqa: BLE001
+    simplejpeg = None
+
+
+class _Synthetic:
+    """Imagen animada de prueba fuera de Windows."""
+    name = "prueba"
+
+    def __init__(self, fps):
+        self.fps, self.t, self.next = fps, 0, time.perf_counter()
+        w, h = 1920, 1080
+        y, x = np.mgrid[0:h, 0:w]
+        self.base = np.dstack([(x * 255 // w), (y * 255 // h), np.full_like(x, 90)]).astype(np.uint8)
+
+    def grab(self):
+        delay = self.next - time.perf_counter()
+        if delay > 0:
+            time.sleep(delay)
+        self.next = max(self.next + 1 / self.fps, time.perf_counter())
+        self.t += 1
+        f = self.base.copy()
+        x = (self.t * 16) % 1920
+        f[:, x:x + 40] = (69, 224, 184)
+        return f
+
+    def close(self):
+        pass
+
+
+class _Dxcam:
+    name = "DXGI (GPU)"
+    _cam = None
+
+    def __init__(self, fps):
+        import dxcam  # type: ignore
+        if _Dxcam._cam is None:
+            _Dxcam._cam = dxcam.create(output_color="BGR")
+        self.cam = _Dxcam._cam
+        self.cam.start(target_fps=int(fps), video_mode=True)
+
+    def grab(self):
+        return self.cam.get_latest_frame()
+
+    def close(self):
+        try:
+            self.cam.stop()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class _Mss:
+    name = "mss (GDI)"
+
+    def __init__(self, fps):
+        import mss  # type: ignore
+        self.sct = mss.mss()
+        self.mon = self.sct.monitors[1]
+        self.fps, self.next = fps, time.perf_counter()
+
+    def grab(self):
+        delay = self.next - time.perf_counter()
+        if delay > 0:
+            time.sleep(delay)
+        self.next = max(self.next + 1 / self.fps, time.perf_counter())
+        return np.asarray(self.sct.grab(self.mon))[:, :, :3]
+
+    def close(self):
+        try:
+            self.sct.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class _Pil:
+    name = "Pillow (lento)"
+
+    def __init__(self, fps):
+        from PIL import ImageGrab  # noqa: F401
+        self.fps, self.next = fps, time.perf_counter()
+
+    def grab(self):
+        from PIL import ImageGrab
+        delay = self.next - time.perf_counter()
+        if delay > 0:
+            time.sleep(delay)
+        self.next = max(self.next + 1 / self.fps, time.perf_counter())
+        return np.asarray(ImageGrab.grab())[:, :, ::-1]
+
+    def close(self):
+        pass
+
+
+def _open_backend(fps):
+    order = (_Dxcam, _Mss, _Pil) if IS_WIN else (_Synthetic,)
+    for cls in order:
+        try:
+            return cls(fps)
+        except Exception as e:  # noqa: BLE001
+            print(f"Captura {cls.name} no disponible: {e}")
+    return None
+
+
+def _encode(arr, width, quality):
+    h, w = arr.shape[:2]
+    scale = 1.0
+    if width and w > width:
+        scale = width / w
+        nh = max(2, round(h * scale))
+        if cv2 is not None:
+            arr = cv2.resize(arr, (width, nh), interpolation=cv2.INTER_AREA if scale < 0.6 else cv2.INTER_LINEAR)
+        else:
+            step = max(1, int(1 / scale))
+            arr = arr[::step, ::step]
+            scale = 1 / step
+    else:
+        arr = np.ascontiguousarray(arr).copy()
+    cur = cursor_pos()
+    if cur:  # el cursor no viene en la captura: lo dibujamos
+        x, y = int(cur[0] * scale), int(cur[1] * scale)
+        r = max(5, arr.shape[1] // 170)
+        if cv2 is not None:
+            cv2.circle(arr, (x, y), r, (255, 255, 255), max(2, r // 3), cv2.LINE_AA)
+            cv2.circle(arr, (x, y), max(2, r // 3), (184, 224, 69), -1, cv2.LINE_AA)
+        else:
+            arr[max(0, y - 2):y + 3, max(0, x - r):x + r] = 255
+            arr[max(0, y - r):y + r, max(0, x - 2):x + 3] = 255
+    arr = np.ascontiguousarray(arr)
+    if simplejpeg is not None:
+        return simplejpeg.encode_jpeg(arr, quality=int(quality), colorspace="BGR", fastdct=True)
+    if cv2 is not None:
+        ok, buf = cv2.imencode(".jpg", arr, [cv2.IMWRITE_JPEG_QUALITY, int(quality)])
+        return buf.tobytes() if ok else None
+    from PIL import Image
+    import io
+    b = io.BytesIO()
+    Image.fromarray(arr[:, :, ::-1]).save(b, "JPEG", quality=int(quality))
+    return b.getvalue()
+
+
+class Streamer:
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.frame, self.seq, self.clients = None, 0, 0
+        self.cfg = {"w": 1280, "q": 70, "fps": 60}
+        self.thread = None
+        self.backend_name = ""
+        self.stats = {"capture_ms": 0.0, "encode_ms": 0.0, "fps": 0.0}
+
+    def available(self):
+        return np is not None
+
+    def subscribe(self, w, q, fps):
+        with self.cond:
+            self.clients += 1
+            self.cfg = {"w": w, "q": q, "fps": fps}
+            self.seq_restart = True
+            if not self.thread or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self._run, daemon=True, name="stream")
+                self.thread.start()
+
+    def unsubscribe(self):
+        with self.cond:
+            self.clients = max(0, self.clients - 1)
+
+    def wait(self, last, timeout=2.0):
+        with self.cond:
+            self.cond.wait_for(lambda: self.seq != last or self.clients == 0, timeout)
+            return self.seq, self.frame
+
+    def _run(self):
+        backend, fps_now = None, 0
+        n, t_stat = 0, time.perf_counter()
+        cap_acc = enc_acc = 0.0
+        try:
+            while True:
+                with self.cond:
+                    if self.clients == 0:
+                        break
+                    cfg = dict(self.cfg)
+                if backend is None or fps_now != cfg["fps"]:
+                    if backend:
+                        backend.close()
+                    backend, fps_now = _open_backend(cfg["fps"]), cfg["fps"]
+                    if backend is None:
+                        break
+                    self.backend_name = backend.name
+                    print(f"Streaming: {backend.name} · {cfg['fps']} fps · "
+                          f"JPEG {'turbo' if simplejpeg else 'OpenCV' if cv2 else 'Pillow'}")
+                t0 = time.perf_counter()
+                try:
+                    arr = backend.grab()
+                except Exception as e:  # noqa: BLE001  (p. ej. cambio de resolución o UAC)
+                    print("Captura reiniciada:", e)
+                    backend.close()
+                    backend = None
+                    time.sleep(0.3)
+                    continue
+                if arr is None:
+                    continue
+                t1 = time.perf_counter()
+                data = _encode(arr, cfg["w"], cfg["q"])
+                t2 = time.perf_counter()
+                if not data:
+                    continue
+                with self.cond:
+                    self.frame = data
+                    self.seq += 1
+                    self.cond.notify_all()
+                n += 1
+                cap_acc += t1 - t0
+                enc_acc += t2 - t1
+                if t2 - t_stat >= 1.0:
+                    self.stats = {"capture_ms": round(cap_acc * 1000 / n, 1), "encode_ms": round(enc_acc * 1000 / n, 1),
+                                  "fps": round(n / (t2 - t_stat), 1), "backend": self.backend_name}
+                    n, cap_acc, enc_acc, t_stat = 0, 0.0, 0.0, t2
+        finally:
+            if backend:
+                backend.close()
+            with self.cond:
+                self.thread = None
+                self.cond.notify_all()
+
+
+STREAMER = Streamer()
 
 
 _MOUSE = {"ldown": 0x2, "lup": 0x4, "rdown": 0x8, "rup": 0x10, "mdown": 0x20, "mup": 0x40}
@@ -468,6 +709,8 @@ def _state():
     st = {"volume": vol, "muted": muted, "exactVolume": vol is not None}
     st.update(now_playing())
     st.update(focused_text())
+    if STREAMER.clients:
+        st["stream"] = STREAMER.stats
     return st
 
 
@@ -491,6 +734,48 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _stream(self, q):
+        """Flujo continuo: [4 bytes longitud][JPEG] … el PC empuja cada fotograma nuevo."""
+        if not STREAMER.available():
+            return self._send(501, {"error": "Falta numpy en el PC para el streaming rápido"})
+        try:
+            w = int(q.get("w", "1280"))
+            quality = max(30, min(95, int(q.get("q", "70"))))
+            fps = max(10, min(120, int(q.get("fps", "60"))))
+        except ValueError:
+            return self._send(400, {"error": "valores"})
+        sw, sh = screen_size()
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Expose-Headers", "X-Screen, X-Backend")
+        self.send_header("X-Screen", f"{sw}x{sh}")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024)
+        except OSError:
+            pass
+        STREAMER.subscribe(w, quality, fps)
+        print(time.strftime("%H:%M:%S"), f"→ streaming {w or sw}px · {fps} fps · q{quality}")
+        seq = -1
+        try:
+            while True:
+                seq, data = STREAMER.wait(seq, 2.0)
+                if data is None:
+                    if STREAMER.thread is None:
+                        break
+                    continue
+                self.wfile.write(struct.pack(">I", len(data)) + data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            STREAMER.unsubscribe()
+            print(time.strftime("%H:%M:%S"), "→ streaming terminado")
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -529,6 +814,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"error": "botón"})
                 mouse_button(q["b"])
             return self._send(200, {"ok": True})
+        if u.path == "/stream":
+            return self._stream(q)
         if u.path == "/frame":
             res = frame_jpeg(q.get("w", "960"), q.get("q", "60"))
             if not res:

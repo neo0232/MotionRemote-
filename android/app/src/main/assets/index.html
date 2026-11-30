@@ -84,13 +84,17 @@
       </div>
       <div class="padbar" data-mk-i>
         <div class="mk-vglass mk-seg pad-only" id="sensSeg"><button class="mk-seg__btn">Lento</button><button class="mk-seg__btn is-active">Normal</button><button class="mk-seg__btn">Rápido</button></div>
-        <div class="mk-vglass mk-seg screen-only" id="resSeg"><button class="mk-seg__btn">360p</button><button class="mk-seg__btn is-active">540p</button><button class="mk-seg__btn">720p</button><button class="mk-seg__btn">1080p</button></div>
-        <span class="screen-only fps" id="fps">— fps</span>
+        <div class="mk-vglass mk-seg screen-only" id="resSeg"><button class="mk-seg__btn">540p</button><button class="mk-seg__btn is-active">720p</button><button class="mk-seg__btn">1080p</button><button class="mk-seg__btn">Nativa</button></div>
+        <div class="mk-vglass mk-seg screen-only" id="fpsSeg"><button class="mk-seg__btn">30</button><button class="mk-seg__btn is-active">60</button></div>
+        <button class="mk-vglass screen-only bigbtn" id="bigBtn" aria-label="Ampliar"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
       </div>
 
       <div class="pad mk-vglass" id="pad" data-mk-i>
         <div class="pad__grid"></div>
         <img class="pad__screen" id="screenImg" alt="">
+        <canvas class="pad__screen" id="screenCanvas"></canvas>
+        <span class="pad__stats screen-only" id="fps">— fps</span>
+        <button class="pad__close" id="bigClose" aria-label="Salir de pantalla completa"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         <div class="pad__msg" id="screenMsg"></div>
         <span class="pad__hint" id="padHint">Toca con 2 dedos para clic derecho<br>Mantén pulsado para arrastrar</span>
         <span class="pad__badge" id="padBadge"></span>

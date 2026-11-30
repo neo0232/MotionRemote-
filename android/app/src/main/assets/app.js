@@ -95,9 +95,9 @@
   // ---------------- vistas + tab bar ----------------
   const views = MK.glassViews(app);
   const tabBtns = Array.from(document.querySelectorAll('#tabs .mk-tab'));
-  const tabs = MK.tabbar($('tabs'), { variant: 'wave', onChange: (i, t) => { haptic(8); views.show(t.dataset.view); if (t.dataset.view === 'pad' && typeof startFrames === 'function' && screenOn) setTimeout(startFrames, 50); } });
+  const tabs = MK.tabbar($('tabs'), { variant: 'wave', onChange: (i, t) => { haptic(8); views.show(t.dataset.view); if (typeof screenOn !== 'undefined' && screenOn) { if (t.dataset.view === 'pad') setTimeout(startScreen, 50); else stopScreen(); } } });
   const goTo = (view) => { const i = tabBtns.findIndex((b) => b.dataset.view === view); if (i >= 0 && tabs.index !== i) tabs.select(i); };
-  window.onBack = () => { if (document.getElementById('kbar').classList.contains('is-open')) { closeKbar(); return true; } if (tabs.index !== 0) { goTo('player'); return true; } return false; };
+  window.onBack = () => { const pv = document.querySelector('.view--pad'); if (pv.classList.contains('is-big')) { setBig(false); return true; } if (document.getElementById('kbar').classList.contains('is-open')) { closeKbar(); return true; } if (tabs.index !== 0) { goTo('player'); return true; } return false; };
   $('pcPill').addEventListener('click', () => goTo('connect'));
 
   // ---------------- conexión / estado ----------------
@@ -426,16 +426,34 @@
   // ---------------- vista previa de pantalla (PC) ----------------
   const padView = document.querySelector('.view--pad');
   const screenImg = $('screenImg'), screenMsg = $('screenMsg');
-  const RES = [640, 960, 1280, 1920];          // 360p · 540p · 720p · 1080p
+  const RES = [960, 1280, 1920, 0];            // 540p · 720p · 1080p · nativa
+  const QUAL = [72, 76, 82, 85];               // con red de sobra priorizamos nitidez
+  const FPS = [30, 60];
+  const canvas = $('screenCanvas'), ctx2d = canvas.getContext('2d', { alpha: false, desynchronized: true });
+  let fpsIdx = 1, streamCtl = null, streamStats = { n: 0, bytes: 0, drop: 0, t: performance.now() };
+  try { fpsIdx = +(localStorage.getItem('mr.fps') ?? 1) ? 1 : 0; } catch (_) {}
+  document.querySelectorAll('#fpsSeg .mk-seg__btn').forEach((b, j) => b.classList.toggle('is-active', j === fpsIdx));
   let resIdx = 1, screenOn = false, frameLoop = false, frameUrl = '', fpsN = 0, fpsT = performance.now(), screenAspect = 16 / 9;
-  try { resIdx = Math.min(3, Math.max(0, +(localStorage.getItem('mr.res') ?? 1))); } catch (_) {}
+  try { resIdx = Math.min(3, Math.max(0, +(localStorage.getItem('mr.res2') ?? 1))); } catch (_) {}
   document.querySelectorAll('#resSeg .mk-seg__btn').forEach((b, j) => b.classList.toggle('is-active', j === resIdx));
   const modeSeg = MK.segmented($('modeSeg'), { onChange: (label) => setScreen(label === 'Pantalla') });
   MK.segmented($('resSeg'), { onChange: (label, b) => {
     resIdx = Array.from(b.parentNode.querySelectorAll('.mk-seg__btn')).indexOf(b);
-    try { localStorage.setItem('mr.res', resIdx); } catch (_) {}
-    haptic(6);
+    try { localStorage.setItem('mr.res2', resIdx); } catch (_) {}
+    haptic(6); restartScreen();
   } });
+  MK.segmented($('fpsSeg'), { onChange: (label, b) => {
+    fpsIdx = Array.from(b.parentNode.querySelectorAll('.mk-seg__btn')).indexOf(b);
+    try { localStorage.setItem('mr.fps', fpsIdx); } catch (_) {}
+    haptic(6); restartScreen();
+  } });
+  const setBig = (on) => {
+    padView.classList.toggle('is-big', on);
+    try { window.Android && Android.immersive && Android.immersive(on); } catch (_) {}
+  };
+  $('bigBtn').addEventListener('click', () => { haptic(8); setBig(true); });
+  $('bigClose').addEventListener('click', (e) => { e.stopPropagation(); haptic(8); setBig(false); });
+  $('bigClose').addEventListener('pointerdown', (e) => e.stopPropagation());
   const screenMode = () => screenOn && !isRoku();
   const clamp01 = (v) => Math.max(0, Math.min(1, v));
   function toScreen(x, y) {
@@ -446,16 +464,89 @@
   function smsg(t) { screenMsg.textContent = t; screenMsg.classList.toggle('on', !!t); }
   function setScreen(on) {
     screenOn = on; padView.classList.toggle('is-screen', on);
-    if (!on) { pad.style.aspectRatio = ''; smsg(''); return; }
+    if (!on) { stopScreen(); setBig(false); pad.style.aspectRatio = ''; smsg(''); return; }
     if (isRoku()) { smsg('Las TV Roku no permiten ver su pantalla desde otras apps. La vista previa funciona con tu PC.'); return; }
-    if (screenImg.classList.contains('has-frame')) pad.style.aspectRatio = `${screenAspect}`;
-    startFrames();
+    if (screenImg.classList.contains('has-frame') || canvas.classList.contains('has-frame')) pad.style.aspectRatio = `${screenAspect}`;
+    startScreen();
+  }
+
+  // ---- stream continuo: [4 bytes longitud][JPEG]… decodificado fuera del hilo y pintado en canvas
+  const canStream = () => !!(window.ReadableStream && window.createImageBitmap && window.AbortController);
+  const screenWanted = () => screenOn && !isRoku() && hasCfg() && tabs.index === 1 && !document.hidden;
+  function startScreen() { if (canStream()) startStream(); else startFrames(); }
+  function stopScreen() {
+    if (streamCtl) { streamCtl.abort(); streamCtl = null; }
+    try { window.Android && Android.streaming && Android.streaming(false); } catch (_) {}
+  }
+  function restartScreen() { if (!screenOn) return; stopScreen(); setTimeout(startScreen, 60); }
+
+  async function startStream() {
+    if (streamCtl || !screenWanted()) return;
+    const ctl = new AbortController(); streamCtl = ctl;
+    const w = RES[resIdx], q = QUAL[resIdx], fps = FPS[fpsIdx];
+    if (!canvas.classList.contains('has-frame')) smsg('Conectando con la pantalla…');
+    try { window.Android && Android.streaming && Android.streaming(true); } catch (_) {}
+    // Decodificación en paralelo (2 a la vez, en hilos del navegador); se pinta solo si es más nuevo que el último.
+    const MAXQ = Math.min(3, Math.max(2, (navigator.hardwareConcurrency || 4) >> 1));
+    let pending = null, inflight = 0, seqIn = 0, lastDrawn = 0;
+    const kick = () => {
+      while (inflight < MAXQ && pending) {
+        const f = pending, seq = ++seqIn; pending = null; inflight++;
+        createImageBitmap(new Blob([f], { type: 'image/jpeg' })).then((bmp) => {
+          if (seq > lastDrawn && !ctl.signal.aborted) {
+            lastDrawn = seq;
+            if (canvas.width !== bmp.width || canvas.height !== bmp.height) { canvas.width = bmp.width; canvas.height = bmp.height; }
+            ctx2d.drawImage(bmp, 0, 0);
+            if (!canvas.classList.contains('has-frame')) { canvas.classList.add('has-frame'); screenImg.classList.remove('has-frame'); smsg(''); }
+            streamStats.n++;
+          } else streamStats.drop++;
+          bmp.close();
+        }).catch(() => {}).finally(() => { inflight--; kick(); });
+      }
+    };
+    try {
+      const r = await fetch(`http://${cfg.host}/stream?w=${w}&q=${q}&fps=${fps}&k=${encodeURIComponent(cfg.pin)}&t=${Date.now()}`, { cache: 'no-store', signal: ctl.signal });
+      if (r.status === 501 || r.status === 404) { streamCtl = null; startFrames(); return; }   // servidor antiguo: modo imagen a imagen
+      if (r.status === 401) { smsg('PIN incorrecto — vuelve a conectar.'); return; }
+      if (!r.ok || !r.body) throw new Error('http ' + r.status);
+      const sc = r.headers.get('X-Screen');
+      if (sc) { const [sw, sh] = sc.split('x').map(Number); if (sw && sh) { screenAspect = sw / sh; pad.style.aspectRatio = `${sw} / ${sh}`; } }
+      if (!online) setOnline(true);
+      const reader = r.body.getReader();
+      let buf = new Uint8Array(1 << 20), len = 0;
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (len + value.length > buf.length) { const nb = new Uint8Array(Math.max(buf.length * 2, len + value.length)); nb.set(buf.subarray(0, len)); buf = nb; }
+        buf.set(value, len); len += value.length; streamStats.bytes += value.length;
+        let off = 0;
+        while (len - off >= 4) {
+          const n = ((buf[off] << 24) | (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3]) >>> 0;
+          if (len - off - 4 < n) break;
+          if (pending) streamStats.drop++;               // llega uno nuevo antes de decodificar: descartamos el viejo
+          pending = buf.slice(off + 4, off + 4 + n); off += 4 + n;
+        }
+        if (off) { buf.copyWithin(0, off, len); len -= off; }
+        kick();
+        const now = performance.now();
+        if (now - streamStats.t >= 1000) {
+          const dt = (now - streamStats.t) / 1000;
+          $('fps').textContent = `${Math.round(streamStats.n / dt)} fps · ${(streamStats.bytes * 8 / dt / 1e6).toFixed(0)} Mbps · ${canvas.width}×${canvas.height}`;
+          streamStats = { n: 0, bytes: 0, drop: 0, t: now };
+        }
+      }
+    } catch (e) {
+      if (ctl.signal.aborted) return;
+    } finally {
+      if (streamCtl === ctl) streamCtl = null;
+    }
+    if (screenWanted() && !ctl.signal.aborted) { smsg(canvas.classList.contains('has-frame') ? '' : 'Sin imagen del PC… reintentando'); setTimeout(startStream, 800); }
   }
   async function startFrames() {
     if (frameLoop) return; frameLoop = true;
     if (!screenImg.classList.contains('has-frame')) smsg('Conectando con la pantalla…');
-    while (screenOn && !isRoku() && hasCfg() && tabs.index === 1 && !document.hidden) {
-      const w = RES[resIdx], q = w >= 1920 ? 55 : w >= 1280 ? 60 : 65;
+    while (screenWanted()) {
+      const w = RES[resIdx] || 3840, q = QUAL[resIdx] - 10;
       try {
         const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 5000);
         const r = await fetch(`http://${cfg.host}/frame?w=${w}&q=${q}&k=${encodeURIComponent(cfg.pin)}&t=${Date.now()}`, { cache: 'no-store', signal: ctl.signal });
@@ -479,7 +570,7 @@
     }
     frameLoop = false;
   }
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && screenOn) startFrames(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stopScreen(); else if (screenOn) startScreen(); });
 
   // ---------------- teclado en vivo ----------------
   const kbar = $('kbar'), kbIn = $('kbInput');

@@ -62,6 +62,7 @@ public class MainActivity extends Activity {
     private boolean axesPending = false;
     private int axesDev = -1;
     private InputManager inputManager;
+    private WifiManager.WifiLock wifiLock;
     private final InputManager.InputDeviceListener padListener = new InputManager.InputDeviceListener() {
         @Override public void onInputDeviceAdded(int id) { notifyPads(); }
         @Override public void onInputDeviceRemoved(int id) { notifyPads(); }
@@ -231,6 +232,38 @@ public class MainActivity extends Activity {
                 } finally {
                     if (c != null) c.disconnect();
                 }
+            });
+        }
+
+        /** Streaming de pantalla: Wi-Fi en modo baja latencia y pantalla siempre encendida. */
+        @JavascriptInterface
+        public void streaming(boolean on) {
+            runOnUiThread(() -> {
+                if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            });
+            try {
+                if (wifiLock == null) {
+                    WifiManager w = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                    if (w == null) return;
+                    int mode = Build.VERSION.SDK_INT >= 29 ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    wifiLock = w.createWifiLock(mode, "mediaremote-stream");
+                    wifiLock.setReferenceCounted(false);
+                }
+                if (on) wifiLock.acquire();
+                else if (wifiLock.isHeld()) wifiLock.release();
+            } catch (Exception ignored) { }
+        }
+
+        /** Pantalla completa sin barras del sistema (vista previa ampliada). */
+        @JavascriptInterface
+        public void immersive(boolean on) {
+            runOnUiThread(() -> {
+                View d = getWindow().getDecorView();
+                if (on) d.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+                else d.setSystemUiVisibility(0);
             });
         }
 
@@ -451,5 +484,9 @@ public class MainActivity extends Activity {
     protected void onResume() { super.onResume(); web.onResume(); }
 
     @Override
-    protected void onPause() { web.onPause(); super.onPause(); }
+    protected void onPause() {
+        try { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); } catch (Exception ignored) { }
+        web.onPause();
+        super.onPause();
+    }
 }

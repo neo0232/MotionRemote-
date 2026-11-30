@@ -323,3 +323,20 @@ select:focus { border-color: var(--accent); }
 .others li .tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
 .others li .tags i { font: 600 9.5px system-ui; font-style: normal; padding: 2px 6px; border-radius: 6px; background: rgba(255,255,255,.08); color: var(--mk-vos-dim); }
 .others li.is-me { border-style: dashed; }
+
+/* ---------- streaming 60 fps ---------- */
+.padbar { flex-wrap: wrap; }
+#resSeg .mk-seg__btn, #fpsSeg .mk-seg__btn { padding: 6px 10px; }
+.bigbtn { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; margin-left: auto; }
+.bigbtn svg { width: 16px; height: 16px; }
+.fps { display: none !important; }
+.pad__stats { position: absolute; left: 10px; top: 10px; z-index: 3; padding: 4px 9px; border-radius: 999px; font: 700 10.5px system-ui; font-variant-numeric: tabular-nums;
+  background: rgba(0,0,0,.55); color: #fff; pointer-events: none; opacity: 0; transition: opacity var(--mk-dur-md); }
+.view--pad.is-screen .pad__stats { display: block; opacity: .9; }
+.pad__screen.has-frame ~ .pad__stats { opacity: .9; }
+#screenCanvas { image-rendering: auto; }
+.pad__close { display: none; position: absolute; right: 12px; top: 12px; z-index: 4; width: 40px; height: 40px; border-radius: 50%; border: 1px solid rgba(255,255,255,.25); background: rgba(0,0,0,.5); color: #fff; place-items: center; cursor: pointer; }
+.pad__close svg { width: 18px; height: 18px; }
+.view--pad.is-screen.is-big .pad { position: fixed; inset: 0; z-index: 60; height: 100% !important; aspect-ratio: auto !important; border-radius: 0; border: 0; background: #000; }
+.view--pad.is-screen.is-big .pad__close { display: grid; }
+#app:has(.view--pad.is-big) .tabs.mk-tabbar, #app:has(.view--pad.is-big) .top { opacity: 0; pointer-events: none; }
