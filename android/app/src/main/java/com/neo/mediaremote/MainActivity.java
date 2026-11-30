@@ -258,7 +258,16 @@ public class MainActivity extends Activity {
         /** Pantalla completa sin barras del sistema (vista previa ampliada). */
         @JavascriptInterface
         public void immersive(boolean on) {
+            immersiveLandscape(on, true);
+        }
+
+        /** Igual que immersive, eligiendo si se fuerza la orientación horizontal. */
+        @JavascriptInterface
+        public void immersiveLandscape(boolean on, boolean landscape) {
             runOnUiThread(() -> {
+                setRequestedOrientation(on && landscape ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                 View d = getWindow().getDecorView();
                 if (on) d.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
                         | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE

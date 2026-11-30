@@ -94,7 +94,13 @@
         <img class="pad__screen" id="screenImg" alt="">
         <canvas class="pad__screen" id="screenCanvas"></canvas>
         <span class="pad__stats screen-only" id="fps">— fps</span>
-        <button class="pad__close" id="bigClose" aria-label="Salir de pantalla completa"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        <div class="fsbar" id="fsBar">
+          <button class="fsbtn" id="fsKb" aria-label="Teclado"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg></button>
+          <button class="fsbtn" id="fsRclick" aria-label="Clic derecho"><svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="6"/><path d="M12 3v7h6"/></svg></button>
+          <button class="fsbtn fsbtn--txt" id="fsRes">720p</button>
+          <button class="fsbtn fsbtn--txt" id="fsFps">60</button>
+          <button class="fsbtn" id="bigClose" aria-label="Salir de pantalla completa"><svg viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg></button>
+        </div>
         <div class="pad__msg" id="screenMsg"></div>
         <span class="pad__hint" id="padHint">Toca con 2 dedos para clic derecho<br>Mantén pulsado para arrastrar</span>
         <span class="pad__badge" id="padBadge"></span>

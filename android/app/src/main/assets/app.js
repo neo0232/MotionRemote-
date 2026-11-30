@@ -447,13 +447,43 @@
     try { localStorage.setItem('mr.fps', fpsIdx); } catch (_) {}
     haptic(6); restartScreen();
   } });
-  const setBig = (on) => {
+  // ---- pantalla completa en el celular: inmersiva, en horizontal, con barra flotante que se esconde
+  let bigAuto = false, fsHideT = 0;
+  const fsBar = $('fsBar');
+  const RES_LABEL = ['540p', '720p', '1080p', 'Nativa'];
+  function fsLabels() { $('fsRes').textContent = RES_LABEL[resIdx]; $('fsFps').textContent = FPS[fpsIdx] + ' fps'; }
+  function fsWake() { fsBar.classList.remove('is-hidden'); clearTimeout(fsHideT); fsHideT = setTimeout(() => fsBar.classList.add('is-hidden'), 3000); }
+  const setBig = (on, auto = false) => {
+    if (padView.classList.contains('is-big') === on) return;
+    bigAuto = on && auto;
     padView.classList.toggle('is-big', on);
-    try { window.Android && Android.immersive && Android.immersive(on); } catch (_) {}
+    try {
+      if (window.Android && Android.immersiveLandscape) Android.immersiveLandscape(on, !auto);
+      else if (window.Android && Android.immersive) Android.immersive(on);
+    } catch (_) {}
+    if (on) { fsLabels(); fsWake(); }
+  };
+  const fsBtn = (id, fn) => {
+    const b = $(id);
+    b.addEventListener('pointerdown', (e) => e.stopPropagation());
+    b.addEventListener('pointerup', (e) => e.stopPropagation());
+    b.addEventListener('click', (e) => { e.stopPropagation(); haptic(8); fn(); fsWake(); });
   };
   $('bigBtn').addEventListener('click', () => { haptic(8); setBig(true); });
-  $('bigClose').addEventListener('click', (e) => { e.stopPropagation(); haptic(8); setBig(false); });
-  $('bigClose').addEventListener('pointerdown', (e) => e.stopPropagation());
+  fsBtn('bigClose', () => setBig(false));
+  fsBtn('fsKb', () => (kbar.classList.contains('is-open') ? closeKbar() : openKbar(false)));
+  fsBtn('fsRclick', () => enqueue('/m', { b: 'rclick' }));
+  fsBtn('fsRes', () => { $('resSeg').querySelectorAll('.mk-seg__btn')[(resIdx + 1) % 4].click(); setTimeout(fsLabels, 30); });
+  fsBtn('fsFps', () => { $('fpsSeg').querySelectorAll('.mk-seg__btn')[fpsIdx ? 0 : 1].click(); setTimeout(fsLabels, 30); });
+  pad.addEventListener('pointerdown', () => { if (padView.classList.contains('is-big')) fsWake(); }, true);
+  // Girar el celular con la vista previa abierta = pantalla completa automática
+  const landscapeMq = window.matchMedia('(orientation: landscape)');
+  const onRotate = () => {
+    if (!screenMode() || tabs.index !== 1) return;
+    if (landscapeMq.matches) setBig(true, true);
+    else if (bigAuto) setBig(false);
+  };
+  if (landscapeMq.addEventListener) landscapeMq.addEventListener('change', onRotate); else landscapeMq.addListener(onRotate);
   const screenMode = () => screenOn && !isRoku();
   const clamp01 = (v) => Math.max(0, Math.min(1, v));
   function toScreen(x, y) {
