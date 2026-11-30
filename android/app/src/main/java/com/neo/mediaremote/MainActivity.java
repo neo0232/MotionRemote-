@@ -237,14 +237,17 @@ public class MainActivity extends Activity {
 
         /** Audio del PC en el celular (servicio nativo en primer plano). */
         @JavascriptInterface
-        public void audioStart(String host, String pin) {
+        public void audioStart(String host, String pin) { audioStartFmt(host, pin, "f32"); }
+
+        @JavascriptInterface
+        public void audioStartFmt(String host, String pin, String fmt) {
             runOnUiThread(() -> {
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                         != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 11);
                 }
                 android.content.Intent i = new android.content.Intent(MainActivity.this, AudioService.class)
-                        .putExtra("host", host).putExtra("pin", pin);
+                        .putExtra("host", host).putExtra("pin", pin).putExtra("fmt", fmt);
                 if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
             });
         }
@@ -307,6 +310,15 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** Abre un enlace en el navegador o en Play Store. */
+        @JavascriptInterface
+        public void openUrl(String url) {
+            runOnUiThread(() -> {
+                try { startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))); }
+                catch (Exception ignored) { }
+            });
+        }
+
         /** Mandos conectados al celular. */
         @JavascriptInterface
         public String gamepads() {
@@ -344,6 +356,21 @@ public class MainActivity extends Activity {
             try {
                 o.put("ip", getLocalIp());
                 o.put("model", Build.MANUFACTURER + " " + Build.MODEL);
+                android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    boolean wifiOn = false, cell = false, vpn = false;
+                    for (android.net.Network n : cm.getAllNetworks()) {
+                        android.net.NetworkCapabilities c = cm.getNetworkCapabilities(n);
+                        if (c == null) continue;
+                        if (c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) wifiOn = true;
+                        if (c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) cell = true;
+                        if (c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)) vpn = true;
+                    }
+                    o.put("wifi", wifiOn);
+                    o.put("cellular", cell);
+                    o.put("vpn", vpn);
+                    o.put("metered", cm.isActiveNetworkMetered());
+                }
                 WifiManager w = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
                 if (w != null) {
                     DhcpInfo di = w.getDhcpInfo();

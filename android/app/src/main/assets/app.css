@@ -364,3 +364,15 @@ select:focus { border-color: var(--accent); }
 .ameter { height: 3px; margin-top: 8px; border-radius: 3px; background: rgba(255,255,255,.08); overflow: hidden; opacity: 0; transition: opacity var(--mk-dur-md); }
 .ameter.on { opacity: 1; }
 .ameter span { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), #f5e04a 80%, #ff6b6b); transition: width 120ms linear; }
+
+/* ---------- fuera de casa ---------- */
+.away__head { display: flex; align-items: center; gap: 12px; }
+.away__head svg { width: 26px; height: 26px; flex: none; color: var(--accent); }
+.away__head b { display: block; font-size: 14px; }
+.away__head small { display: block; font-size: 12px; color: var(--mk-vos-dim); margin-top: 2px; }
+.away__head small.cell { color: #f5a04a; }
+.away__txt { margin: 10px 0 6px; font-size: 13px; line-height: 1.5; color: var(--mk-vos-dim); }
+.away__txt b, .away__steps b { color: #fff; }
+.away__steps { margin: 0 0 12px; padding-left: 18px; font-size: 12.5px; line-height: 1.55; color: var(--mk-vos-dim); }
+.away__btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.away__btns .mk-vbtn { height: 38px; }

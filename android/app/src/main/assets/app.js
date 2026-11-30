@@ -66,6 +66,13 @@
       setTimeout(() => { if (nativeCbs[id]) { delete nativeCbs[id]; res([]); } }, timeout + 2000);
     });
   }
+  // ---------------- red actual: Wi-Fi / datos móviles / Tailscale ----------------
+  function netNow() { try { return window.Android && Android.netInfo ? JSON.parse(Android.netInfo()) : {}; } catch (_) { return {}; } }
+  let dataSaverOn = true;
+  try { dataSaverOn = localStorage.getItem('mr.datasaver') !== '0'; } catch (_) {}
+  const onMobileData = () => { const n = netNow(); return !!(n.cellular && !n.wifi) || (!!n.metered && !n.wifi); };
+  const saving = () => dataSaverOn && onMobileData();
+  const isTailscale = (h) => /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h || '') || /\.ts\.net/.test(h || '');
   const xml = (text) => new DOMParser().parseFromString(text || '<x/>', 'text/xml');
   const xtext = (doc, tag) => { const n = doc.getElementsByTagName(tag)[0]; return n ? n.textContent.trim() : ''; };
 
@@ -513,7 +520,10 @@
   async function startStream() {
     if (streamCtl || !screenWanted()) return;
     const ctl = new AbortController(); streamCtl = ctl;
-    const w = RES[resIdx], q = QUAL[resIdx], fps = FPS[fpsIdx];
+    const save = saving();
+    const w = save ? Math.min(RES[resIdx] || 960, 960) : RES[resIdx], q = save ? 60 : QUAL[resIdx], fps = save ? 30 : FPS[fpsIdx];
+    if (save && !startStream.warned) { startStream.warned = true; toast('Datos móviles: vista previa en 540p/30 fps para ahorrar (cámbialo en Dispositivos)', false, 4500); }
+    let mbTotal = 0;
     if (!canvas.classList.contains('has-frame')) smsg('Conectando con la pantalla…');
     try { window.Android && Android.streaming && Android.streaming(true); } catch (_) {}
     // Decodificación en paralelo (2 a la vez, en hilos del navegador); se pinta solo si es más nuevo que el último.
@@ -561,7 +571,8 @@
         const now = performance.now();
         if (now - streamStats.t >= 1000) {
           const dt = (now - streamStats.t) / 1000;
-          $('fps').textContent = `${Math.round(streamStats.n / dt)} fps · ${(streamStats.bytes * 8 / dt / 1e6).toFixed(0)} Mbps · ${canvas.width}×${canvas.height}`;
+          mbTotal += streamStats.bytes / 1e6;
+          $('fps').textContent = `${Math.round(streamStats.n / dt)} fps · ${(streamStats.bytes * 8 / dt / 1e6).toFixed(save ? 1 : 0)} Mbps · ${canvas.width}×${canvas.height}` + (save ? ` · ahorro · ${mbTotal.toFixed(0)} MB` : '');
           streamStats = { n: 0, bytes: 0, drop: 0, t: now };
         }
       }
@@ -974,7 +985,10 @@
   }
   function webAudioStop() { if (!web) return; try { web.ctl.abort(); web.ctx.close(); } catch (_) {} web = null; }
 
-  const audioStartLocal = () => { if (hasNativeAudio()) Android.audioStart(cfg.host, cfg.pin); else webAudioStart(); };
+  const audioStartLocal = () => {
+    if (!hasNativeAudio()) return webAudioStart();
+    if (Android.audioStartFmt) Android.audioStartFmt(cfg.host, cfg.pin, saving() ? 's16' : 'f32'); else Android.audioStart(cfg.host, cfg.pin);
+  };
   const audioStopLocal = () => { if (hasNativeAudio()) Android.audioStop(); else webAudioStop(); };
   function audioLocalStatus() {
     if (hasNativeAudio()) { try { return JSON.parse(Android.audioStatus()); } catch (_) { return { status: 'stopped' }; } }
@@ -1006,7 +1020,7 @@
     $('ameter').style.width = Math.min(100, Math.round((la.level || 0) * 140)) + '%';
     if (sa.error) { el.textContent = sa.error; el.classList.add('warn'); return; }
     if (la.status === 'playing') {
-      el.textContent = `Hi-Fi 48 kHz · sin pérdida · ${la.latency || '~'} ms` + (sa.muteBlocks && audioOut === 'phone' ? ' · también en el PC' : '');
+      el.textContent = (saving() ? `48 kHz 16-bit · ahorro de datos · ${la.latency || '~'} ms` : `Hi-Fi 48 kHz · sin pérdida · ${la.latency || '~'} ms`) + (sa.muteBlocks && audioOut === 'phone' ? ' · también en el PC' : '');
       el.classList.add(sa.muteBlocks && audioOut === 'phone' ? 'warn' : 'ok');
     } else if (String(la.status).startsWith('error')) { el.textContent = la.status.includes('PIN') ? 'PIN incorrecto' : 'Reconectando audio…'; el.classList.add('warn'); }
     else el.textContent = 'Conectando audio…';
@@ -1151,7 +1165,7 @@
   }
 
   const probe = async (host) => {
-    try { const r = await req(host, '/ping', {}, 900); return r.body && r.body.app === 'mediaremote' ? r.body : null; } catch (_) { return null; }
+    try { const r = await req(host, '/ping', {}, isTailscale(host) || !/^\d/.test(host) ? 3500 : 900); return r.body && r.body.app === 'mediaremote' ? r.body : null; } catch (_) { return null; }
   };
   async function rokuInfo(host) {
     const r = await nativeReq('GET', `http://${host}/query/device-info`, 1500);
@@ -1234,6 +1248,7 @@
 
   $('scanBtn').addEventListener('click', async () => {
     if (scanning) return;
+    { const n = netNow(); if (n.cellular && !n.wifi) { toast('Con datos móviles no se puede escanear: escribe la IP de Tailscale de tu PC (100.x.y.z)', true, 5000); $('ipInput').focus(); return; } }
     let net = {};
     try { net = window.Android && Android.netInfo ? JSON.parse(Android.netInfo()) : {}; } catch (_) { net = {}; }
     let ip = net.ip || '';
@@ -1359,6 +1374,33 @@
     if (m === 'pc') $('art').classList.remove('has-icon');
   }
   document.querySelectorAll('[data-roku]').forEach((b) => b.addEventListener('click', () => { jelly(b); send(b.dataset.roku); }));
+
+  // ---------------- fuera de casa / ahorro de datos ----------------
+  const openUrl = (u) => { if (window.Android && Android.openUrl) Android.openUrl(u); else window.open(u, '_blank'); };
+  $('tsPhone').addEventListener('click', () => openUrl('https://play.google.com/store/apps/details?id=com.tailscale.ipn'));
+  $('tsPc').addEventListener('click', () => { openUrl('https://tailscale.com/download/windows'); toast('Ábrelo en el PC: tailscale.com/download'); });
+  const dsBtn = $('dataSaver');
+  dsBtn.setAttribute('aria-pressed', String(dataSaverOn));
+  dsBtn.addEventListener('click', () => {
+    dataSaverOn = !dataSaverOn; dsBtn.setAttribute('aria-pressed', String(dataSaverOn)); haptic(8);
+    try { localStorage.setItem('mr.datasaver', dataSaverOn ? '1' : '0'); } catch (_) {}
+    restartScreen(); if (audioOut !== 'pc') setAudioOut(audioOut);
+  });
+  let lastNetKind = '';
+  function renderNet() {
+    const n = netNow(), el = $('netNow');
+    if (!('wifi' in n)) { el.textContent = 'Red actual: —'; return; }
+    const kind = n.wifi ? 'wifi' : n.cellular ? 'cell' : 'other';
+    el.textContent = 'Red actual: ' + (n.wifi ? 'Wi-Fi' : n.cellular ? 'Datos móviles' : 'otra') + (n.vpn ? ' · Tailscale/VPN activo' : '') +
+      (hasCfg() && isTailscale(cfg.host) ? ' · conectado por Tailscale' : '');
+    el.classList.toggle('cell', kind === 'cell');
+    if (lastNetKind && kind !== lastNetKind) {        // cambió la red: reajustamos calidad
+      if (kind === 'cell' && hasCfg() && !isTailscale(cfg.host) && !isRoku()) toast('Pasaste a datos móviles: para seguir conectado usa la IP de Tailscale de tu PC', true, 5000);
+      restartScreen(); if (audioOut !== 'pc') setAudioOut(audioOut);
+    }
+    lastNetKind = kind;
+  }
+  renderNet(); setInterval(renderNet, 3000);
 
   // ---------------- arranque ----------------
   if (cfg.host) $('ipInput').value = cfg.host.replace(/:\d+$/, '');

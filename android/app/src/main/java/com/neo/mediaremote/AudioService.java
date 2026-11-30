@@ -39,6 +39,7 @@ public class AudioService extends Service {
     private static final String CHANNEL = "audio";
     private static final int RATE = 48000;
     private volatile boolean running = false;
+    private volatile boolean s16 = false;
     private volatile Socket sock;
     private Thread thread;
     private PowerManager.WakeLock wake;
@@ -55,6 +56,8 @@ public class AudioService extends Service {
         }
         String h = intent.getStringExtra("host");
         String pin = intent.getStringExtra("pin");
+        String fmt = intent.getStringExtra("fmt");
+        s16 = "s16".equals(fmt);
         if (h == null || pin == null) { stopSelf(); return START_NOT_STICKY; }
         goForeground(h);
         acquireLocks();
@@ -75,7 +78,7 @@ public class AudioService extends Service {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
         Notification n = b.setSmallIcon(R.drawable.ic_stat_audio)
                 .setContentTitle("Audio del PC en el celular")
-                .setContentText("Hi-Fi 48 kHz · " + h)
+                .setContentText((s16 ? "48 kHz 16-bit (ahorro de datos) · " : "Hi-Fi 48 kHz · ") + h)
                 .setContentIntent(open)
                 .setOngoing(true)
                 .addAction(new Notification.Action.Builder(null, "Detener", stop).build())
@@ -120,14 +123,16 @@ public class AudioService extends Service {
     }
 
     private AudioTrack buildTrack() {
-        int min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_FLOAT);
-        int target = Math.max(min * 2, RATE * 2 * 4 * 60 / 1000);       // ~60 ms
+        int enc = s16 ? AudioFormat.ENCODING_PCM_16BIT : AudioFormat.ENCODING_PCM_FLOAT;
+        int bps = s16 ? 2 : 4;
+        int min = AudioTrack.getMinBufferSize(RATE, AudioFormat.CHANNEL_OUT_STEREO, enc);
+        int target = Math.max(min * 2, RATE * 2 * bps * (s16 ? 120 : 60) / 1000);   // ~60 ms (más colchón con datos móviles)
         AudioTrack.Builder b = new AudioTrack.Builder()
                 .setAudioAttributes(new AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                 .setAudioFormat(new AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                        .setEncoding(enc)
                         .setSampleRate(RATE)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
                 .setBufferSizeInBytes(target)
@@ -149,7 +154,7 @@ public class AudioService extends Service {
                 s.setSoTimeout(6000);
                 sock = s;
                 OutputStream o = s.getOutputStream();
-                o.write(("GET /audio?k=" + URLEncoder.encode(pin, "UTF-8") + " HTTP/1.1\r\nHost: " + h
+                o.write(("GET /audio?fmt=" + (s16 ? "s16" : "f32") + "&k=" + URLEncoder.encode(pin, "UTF-8") + " HTTP/1.1\r\nHost: " + h
                         + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                 o.flush();
                 DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream(), 65536));
@@ -163,22 +168,32 @@ public class AudioService extends Service {
                 int bufMs = track.getBufferSizeInFrames() * 1000 / RATE;
                 byte[] b = new byte[16384];
                 float[] f = new float[4096];
+                short[] sh = new short[4096];
+                int bps = s16 ? 2 : 4;
                 while (running) {
                     int len = in.readInt();
                     if (len <= 0 || len > (1 << 20)) throw new Exception("trama");
                     if (b.length < len) b = new byte[len];
                     in.readFully(b, 0, len);
-                    int n = len / 4;
+                    int n = len / bps;
                     // Si se acumuló retraso en la red, saltamos bloques para volver a ~tiempo real.
                     int backlog = in.available();
-                    latencyMs = bufMs + backlog * 1000 / (RATE * 8) + 20;
-                    if (backlog > 5 * (len + 4)) continue;
-                    if (f.length < n) f = new float[n];
-                    ByteBuffer.wrap(b, 0, len).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(f, 0, n);
+                    latencyMs = bufMs + backlog * 1000 / (RATE * 2 * bps) + 20;
+                    if (backlog > (s16 ? 8 : 5) * (len + 4)) continue;
                     float peak = 0f;
-                    for (int i = 0; i < n; i += 16) { float v = Math.abs(f[i]); if (v > peak) peak = v; }
-                    level = peak;
-                    track.write(f, 0, n, AudioTrack.WRITE_BLOCKING);
+                    if (s16) {
+                        if (sh.length < n) sh = new short[n];
+                        ByteBuffer.wrap(b, 0, len).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(sh, 0, n);
+                        for (int i = 0; i < n; i += 16) { float v = Math.abs(sh[i]) / 32768f; if (v > peak) peak = v; }
+                        level = peak;
+                        track.write(sh, 0, n, AudioTrack.WRITE_BLOCKING);
+                    } else {
+                        if (f.length < n) f = new float[n];
+                        ByteBuffer.wrap(b, 0, len).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(f, 0, n);
+                        for (int i = 0; i < n; i += 16) { float v = Math.abs(f[i]); if (v > peak) peak = v; }
+                        level = peak;
+                        track.write(f, 0, n, AudioTrack.WRITE_BLOCKING);
+                    }
                 }
             } catch (Exception e) {
                 if (running) status = "error:" + (e.getMessage() != null && e.getMessage().equals("PIN") ? "PIN" : e.getClass().getSimpleName());

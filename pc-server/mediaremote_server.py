@@ -963,8 +963,9 @@ class Handler(BaseHTTPRequestHandler):
             STREAMER.unsubscribe()
             print(time.strftime("%H:%M:%S"), "→ streaming terminado")
 
-    def _audio(self):
-        """[4 bytes longitud][PCM float32 LE estéreo 48 kHz] cada 20 ms."""
+    def _audio(self, fmt="f32"):
+        """[4 bytes longitud][PCM LE estéreo 48 kHz] cada 20 ms. fmt=f32 (3 Mbps) o s16 (1,5 Mbps, datos móviles)."""
+        s16 = fmt == "s16"
         if not AUDIO.available():
             return self._send(501, {"error": "Falta numpy en el PC para el audio"})
         self.close_connection = True
@@ -972,7 +973,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Expose-Headers", "X-Audio")
-        self.send_header("X-Audio", f"f32le;{AUDIO_RATE};2")
+        self.send_header("X-Audio", f"{'s16le' if s16 else 'f32le'};{AUDIO_RATE};2")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "close")
         self.end_headers()
@@ -992,6 +993,8 @@ class Handler(BaseHTTPRequestHandler):
                 ev.clear()
                 while q:
                     data = q.popleft()
+                    if s16:
+                        data = (np.clip(np.frombuffer(data, "<f4"), -1, 1) * 32767).astype("<i2").tobytes()
                     self.wfile.write(struct.pack(">I", len(data)) + data)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             pass
@@ -1039,7 +1042,7 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/stream":
             return self._stream(q)
         if u.path == "/audio":
-            return self._audio()
+            return self._audio(q.get("fmt", "f32"))
         if u.path == "/frame":
             res = frame_jpeg(q.get("w", "960"), q.get("q", "60"))
             if not res:
@@ -1086,6 +1089,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "no encontrado"})
 
 
+def _is_tailscale(ip):
+    try:
+        a, b = (int(x) for x in ip.split(".")[:2])
+        return a == 100 and 64 <= b <= 127          # 100.64.0.0/10 (CGNAT, usado por Tailscale)
+    except ValueError:
+        return False
+
+
 def local_ips():
     ips = set()
     try:
@@ -1099,6 +1110,12 @@ def local_ips():
         for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
             if not info[4][0].startswith("127."):
                 ips.add(info[4][0])
+    except OSError:
+        pass
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if not ip.startswith("127."):
+                ips.add(ip)
     except OSError:
         pass
     return sorted(ips)
@@ -1115,8 +1132,14 @@ def main():
     print("=" * 46)
     print("  MediaRemote", VERSION, "— listo")
     print("  PC:   ", socket.gethostname())
-    for ip in local_ips():
-        print("  IP:   ", f"{ip}:{PORT}")
+    ips = local_ips()
+    for ip in ips:
+        if _is_tailscale(ip):
+            print("  Remota:", f"{ip}  (Tailscale: úsala con datos móviles)")
+        else:
+            print("  IP:   ", f"{ip}:{PORT}")
+    if not any(_is_tailscale(ip) for ip in ips):
+        print("  Fuera de casa: instala Tailscale (tailscale.com) en el PC y el celular.")
     print("  PIN:  ", PIN, "  (escríbelo en el celular)")
     print("=" * 46)
     print("Si Windows pregunta por el firewall, permite 'Redes privadas'.")

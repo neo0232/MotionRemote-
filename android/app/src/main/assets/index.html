@@ -240,7 +240,7 @@
         <h4 class="sec grp" id="grpOther" hidden>Otros dispositivos en tu Wi-Fi <small id="otherCount"></small></h4>
         <ul class="found others" id="others"></ul>
         <div class="manual">
-          <input id="ipInput" inputmode="decimal" placeholder="o escribe la IP: 192.168.1.20" autocomplete="off">
+          <input id="ipInput" inputmode="url" placeholder="IP o nombre: 192.168.1.20 · 100.x.y.z · mi-pc" autocomplete="off" autocapitalize="off" spellcheck="false">
           <button class="mk-vbtn ghost" id="ipBtn">Usar</button>
         </div>
       </div>
@@ -248,6 +248,29 @@
       <div class="mk-vglass card pin" id="pinCard" data-mk-i hidden>
         <p class="pin__lbl">PIN que muestra <b id="pinHost">el PC</b></p>
         <div id="otp"></div>
+      </div>
+
+      <div class="mk-vglass card away" data-mk-i>
+        <div class="away__head">
+          <svg viewBox="0 0 24 24"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0"/><circle cx="12" cy="19.5" r="1"/></svg>
+          <div><b>Fuera de casa (datos móviles)</b><small id="netNow">Red actual: —</small></div>
+        </div>
+        <p class="away__txt">Con <b>Tailscale</b> (gratis) tu celular y tu PC quedan en una red privada cifrada, estés donde estés. No hay que abrir puertos del router.</p>
+        <ol class="away__steps">
+          <li>Instala Tailscale en el PC y en el celular y entra con la <b>misma cuenta</b> (Google, Microsoft…).</li>
+          <li>Abre MediaRemote en el PC: muestra tu <b>IP remota 100.x.y.z</b>.</li>
+          <li>Escríbela arriba en “IP o nombre” y pulsa <b>Usar</b>. Queda guardada y funciona en casa y fuera.</li>
+          <li>Si no conecta, en el aviso del firewall de Windows permite MediaRemote también en <b>Redes públicas</b> (Windows suele clasificar así la red de Tailscale).</li>
+        </ol>
+        <div class="away__btns">
+          <button class="mk-vbtn mk-vbtn--accent" id="tsPhone">Tailscale para el celular</button>
+          <button class="mk-vbtn ghost" id="tsPc">Tailscale para el PC</button>
+        </div>
+      </div>
+
+      <div class="mk-vglass card setting" data-mk-i>
+        <div><b>Ahorro de datos</b><small>Con datos móviles: pantalla a 540p/30 fps y audio 16-bit (~1,5 Mbps). En Wi-Fi siempre calidad completa.</small></div>
+        <button class="switch" id="dataSaver" aria-pressed="true" aria-label="Ahorro de datos"><span></span></button>
       </div>
 
       <div class="mk-vglass card setting" data-mk-i>
