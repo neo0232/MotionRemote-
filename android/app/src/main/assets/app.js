@@ -95,7 +95,7 @@
   // ---------------- vistas + tab bar ----------------
   const views = MK.glassViews(app);
   const tabBtns = Array.from(document.querySelectorAll('#tabs .mk-tab'));
-  const tabs = MK.tabbar($('tabs'), { variant: 'wave', onChange: (i, t) => { haptic(8); views.show(t.dataset.view); } });
+  const tabs = MK.tabbar($('tabs'), { variant: 'wave', onChange: (i, t) => { haptic(8); views.show(t.dataset.view); if (t.dataset.view === 'pad' && typeof startFrames === 'function' && screenOn) setTimeout(startFrames, 50); } });
   const goTo = (view) => { const i = tabBtns.findIndex((b) => b.dataset.view === view); if (i >= 0 && tabs.index !== i) tabs.select(i); };
   window.onBack = () => { if (document.getElementById('kbar').classList.contains('is-open')) { closeKbar(); return true; } if (tabs.index !== 0) { goTo('player'); return true; } return false; };
   $('pcPill').addEventListener('click', () => goTo('connect'));
@@ -252,6 +252,11 @@
   // Un solo envío en vuelo; los movimientos se acumulan en el último trabajo para no saturar la red.
   const jobs = []; let pumping = false, carryX = 0, carryY = 0, carrySX = 0, carrySY = 0;
   function enqueue(path, params) { jobs.push({ path, params }); pump(); }
+  function enqueueAbs(ax, ay) {
+    const last = jobs[jobs.length - 1];
+    if (last && last.abs) { last.params.ax = ax; last.params.ay = ay; } else jobs.push({ path: '/m', abs: true, params: { ax, ay } });
+    pump();
+  }
   function enqueueMove(dx = 0, dy = 0, sx = 0, sy = 0) {
     const last = jobs[jobs.length - 1];
     if (last && last.path === '/m' && last.move) { last.dx += dx; last.dy += dy; last.sx += sx; last.sy += sy; }
@@ -324,6 +329,11 @@
     gesture.maxPointers = Math.max(gesture.maxPointers, fingers.size);
     clearTimeout(lpTimer);
     if (isRoku()) { if (fingers.size > 1) gesture.kind = 'scroll'; return; }
+    if (screenMode()) {
+      if (fingers.size > 1) { gesture.kind = 'scroll'; return; }
+      lpTimer = setTimeout(() => { if (gesture && gesture.travel < 10 && fingers.size === 1) { gesture.kind = 'lp'; haptic(16); const [ax, ay] = toScreen(x, y); enqueue('/m', { ax, ay, b: 'rclick' }); ripple(x, y, true); badge('Clic derecho'); } }, 500);
+      return;
+    }
     if (fingers.size === 1) {
       pad.classList.add('is-sinking');
       lpTimer = setTimeout(() => {           // "Sink, then lift": mantener = arrastrar
@@ -356,6 +366,10 @@
       }
       return;
     }
+    if (screenMode() && gesture.kind !== 'scroll') {   // vista previa: el dedo apunta directo
+      if (gesture.travel > 6 && gesture.kind !== 'lp') { const [ax, ay] = toScreen(x, y); enqueueAbs(ax, ay); }
+      return;
+    }
     if (gesture.kind === 'scroll') {
       if (fingers.size >= 2) enqueueMove(0, 0, -dx * 3 / fingers.size, dy * 4 / fingers.size);
       return;
@@ -374,6 +388,11 @@
     const g = gesture; gesture = null;
     if (!g) return;
     const quick = performance.now() - g.t0 < 260 && g.travel < 12;
+    if (screenMode()) {
+      if (quick && g.maxPointers >= 2) { enqueue('/m', { b: 'rclick' }); ripple(f.x, f.y, true); haptic(14); badge('Clic derecho'); }
+      else if (g.kind !== 'lp' && g.kind !== 'scroll' && g.travel < 12) { const [ax, ay] = toScreen(f.x, f.y); enqueue('/m', { ax, ay, b: 'lclick' }); ripple(f.x, f.y); haptic(8); setTimeout(poll, 350); }
+      return;
+    }
     if (isRoku()) {
       if (quick && g.maxPointers >= 2) { enqueue('key', { k: 'Back' }); ripple(f.x, f.y, true); haptic(14); badge('Atrás'); }
       else if (g.kind !== 'swipe' && g.travel < 14) { enqueue('key', { k: 'Select' }); ripple(f.x, f.y); haptic(10); badge('OK'); }
@@ -402,6 +421,65 @@
     if (isRoku()) { enqueue('key', { k: 'Search' }); setTimeout(() => openKbar(false), 500); }
     else { enqueue('/type', { t: '/' }); setTimeout(poll, 400); }
   });
+
+
+  // ---------------- vista previa de pantalla (PC) ----------------
+  const padView = document.querySelector('.view--pad');
+  const screenImg = $('screenImg'), screenMsg = $('screenMsg');
+  const RES = [640, 960, 1280, 1920];          // 360p · 540p · 720p · 1080p
+  let resIdx = 1, screenOn = false, frameLoop = false, frameUrl = '', fpsN = 0, fpsT = performance.now(), screenAspect = 16 / 9;
+  try { resIdx = Math.min(3, Math.max(0, +(localStorage.getItem('mr.res') ?? 1))); } catch (_) {}
+  document.querySelectorAll('#resSeg .mk-seg__btn').forEach((b, j) => b.classList.toggle('is-active', j === resIdx));
+  const modeSeg = MK.segmented($('modeSeg'), { onChange: (label) => setScreen(label === 'Pantalla') });
+  MK.segmented($('resSeg'), { onChange: (label, b) => {
+    resIdx = Array.from(b.parentNode.querySelectorAll('.mk-seg__btn')).indexOf(b);
+    try { localStorage.setItem('mr.res', resIdx); } catch (_) {}
+    haptic(6);
+  } });
+  const screenMode = () => screenOn && !isRoku();
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  function toScreen(x, y) {
+    const W = pad.clientWidth, H = pad.clientHeight;
+    let w = W, h = W / screenAspect; if (h > H) { h = H; w = H * screenAspect; }
+    return [+clamp01((x - (W - w) / 2) / w).toFixed(4), +clamp01((y - (H - h) / 2) / h).toFixed(4)];
+  }
+  function smsg(t) { screenMsg.textContent = t; screenMsg.classList.toggle('on', !!t); }
+  function setScreen(on) {
+    screenOn = on; padView.classList.toggle('is-screen', on);
+    if (!on) { pad.style.aspectRatio = ''; smsg(''); return; }
+    if (isRoku()) { smsg('Las TV Roku no permiten ver su pantalla desde otras apps. La vista previa funciona con tu PC.'); return; }
+    if (screenImg.classList.contains('has-frame')) pad.style.aspectRatio = `${screenAspect}`;
+    startFrames();
+  }
+  async function startFrames() {
+    if (frameLoop) return; frameLoop = true;
+    if (!screenImg.classList.contains('has-frame')) smsg('Conectando con la pantalla…');
+    while (screenOn && !isRoku() && hasCfg() && tabs.index === 1 && !document.hidden) {
+      const w = RES[resIdx], q = w >= 1920 ? 55 : w >= 1280 ? 60 : 65;
+      try {
+        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 5000);
+        const r = await fetch(`http://${cfg.host}/frame?w=${w}&q=${q}&k=${encodeURIComponent(cfg.pin)}&t=${Date.now()}`, { cache: 'no-store', signal: ctl.signal });
+        clearTimeout(t);
+        if (r.status === 501) { smsg('Para ver la pantalla instala Pillow en el PC (ya viene en el .exe).'); break; }
+        if (r.status === 401) { smsg('PIN incorrecto — vuelve a conectar.'); break; }
+        if (!r.ok) throw new Error('http ' + r.status);
+        const sc = r.headers.get('X-Screen');
+        if (sc) { const [sw, sh] = sc.split('x').map(Number); if (sw && sh) { screenAspect = sw / sh; pad.style.aspectRatio = `${sw} / ${sh}`; } }
+        const blob = await r.blob();
+        const url = URL.createObjectURL(blob);
+        await new Promise((res) => { screenImg.onload = res; screenImg.onerror = res; screenImg.src = url; });
+        if (frameUrl) URL.revokeObjectURL(frameUrl);
+        frameUrl = url; screenImg.classList.add('has-frame'); smsg('');
+        if (!online) setOnline(true);
+        fpsN++; const now = performance.now();
+        if (now - fpsT > 1000) { $('fps').textContent = `${Math.round((fpsN * 1000) / (now - fpsT))} fps · ${Math.round(blob.size / 1024)} KB`; fpsN = 0; fpsT = now; }
+      } catch (_) {
+        smsg('Sin imagen del PC… reintentando'); await new Promise((r) => setTimeout(r, 1200));
+      }
+    }
+    frameLoop = false;
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && screenOn) startFrames(); });
 
   // ---------------- teclado en vivo ----------------
   const kbar = $('kbar'), kbIn = $('kbInput');
@@ -471,6 +549,257 @@
     autoKb = !autoKb; autoBtn.setAttribute('aria-pressed', String(autoKb)); haptic(8);
     try { localStorage.setItem('mr.autokb', autoKb ? '1' : '0'); } catch (_) {}
   });
+
+
+  // ---------------- mandos: DualShock 4 · DualSense · Xbox ----------------
+  const ACTIONS = [
+    ['none', '— Nada'], ['playpause', 'Play / Pausa'], ['next', 'Siguiente / Adelantar'], ['prev', 'Anterior / Retroceder'],
+    ['seekfwd', 'Saltar +10 s'], ['seekback', 'Volver −10 s'], ['volup', 'Subir volumen'], ['voldown', 'Bajar volumen'], ['mute', 'Silenciar'],
+    ['up', '↑ Arriba'], ['down', '↓ Abajo'], ['left', '← Izquierda'], ['right', '→ Derecha'], ['select', 'OK / Enter'], ['back', 'Atrás / Esc'],
+    ['home', 'Inicio'], ['lclick', 'Clic izquierdo'], ['rclick', 'Clic derecho'], ['dblclick', 'Doble clic'], ['space', 'Espacio'],
+    ['fullscreen', 'Pantalla completa (F)'], ['keyboard', 'Abrir / cerrar teclado'], ['search', 'Buscar'], ['info', 'Opciones ✱ (Roku)'],
+    ['power', 'Encender / Apagar (Roku)'], ['preview', 'Vista previa on/off'], ['nexttab', 'Pestaña siguiente'], ['prevtab', 'Pestaña anterior'],
+  ];
+  const STICK_ACTIONS = [['mouse', 'Mover ratón'], ['scroll', 'Desplazar'], ['dpad', 'Flechas / navegar'], ['volume', 'Volumen ↑↓'], ['none', '— Nada']];
+  const REPEAT = new Set(['volup', 'voldown', 'up', 'down', 'left', 'right', 'seekfwd', 'seekback']);
+  const BUTTONS = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'BACK', 'START', 'HOME', 'LS', 'RS'];
+  const DIRS = { UP: '↑', DOWN: '↓', LEFT: '←', RIGHT: '→' };
+  const GLYPHS = {
+    sony: { A: '✕', B: '○', X: '□', Y: '△', LB: 'L1', RB: 'R1', LT: 'L2', RT: 'R2', BACK: 'Share', START: 'Options', HOME: 'PS', LS: 'L3', RS: 'R3' },
+    xbox: { A: 'A', B: 'B', X: 'X', Y: 'Y', LB: 'LB', RB: 'RB', LT: 'LT', RT: 'RT', BACK: 'View', START: 'Menu', HOME: 'Xbox', LS: 'LS', RS: 'RS' },
+  };
+  let glyphSet = 'xbox';
+  const glyph = (b) => DIRS[b] || GLYPHS[glyphSet][b] || b;
+
+  const DEFAULT_PROFILES = [
+    { id: 'media', name: 'Multimedia', stickL: 'mouse', stickR: 'scroll', speed: 55, dead: 15, map: {
+      A: 'playpause', B: 'back', X: 'keyboard', Y: 'preview', LB: 'prev', RB: 'next', LT: 'voldown', RT: 'volup',
+      UP: 'up', DOWN: 'down', LEFT: 'left', RIGHT: 'right', BACK: 'mute', START: 'select', HOME: 'home', LS: 'lclick', RS: 'rclick' } },
+    { id: 'mouse', name: 'Ratón y teclado', stickL: 'mouse', stickR: 'scroll', speed: 65, dead: 12, map: {
+      A: 'lclick', B: 'rclick', X: 'keyboard', Y: 'dblclick', LB: 'seekback', RB: 'seekfwd', LT: 'voldown', RT: 'volup',
+      UP: 'up', DOWN: 'down', LEFT: 'left', RIGHT: 'right', BACK: 'back', START: 'playpause', HOME: 'nexttab', LS: 'space', RS: 'fullscreen' } },
+    { id: 'roku', name: 'Roku TV', stickL: 'dpad', stickR: 'volume', speed: 50, dead: 20, map: {
+      A: 'select', B: 'back', X: 'search', Y: 'info', LB: 'prev', RB: 'next', LT: 'voldown', RT: 'volup',
+      UP: 'up', DOWN: 'down', LEFT: 'left', RIGHT: 'right', BACK: 'home', START: 'playpause', HOME: 'power', LS: 'mute', RS: 'keyboard' } },
+  ];
+  let profStore;
+  try { profStore = JSON.parse(localStorage.getItem('mr.profiles') || 'null'); } catch (_) { profStore = null; }
+  if (!profStore || !Array.isArray(profStore.list) || !profStore.list.length) profStore = { list: JSON.parse(JSON.stringify(DEFAULT_PROFILES)), pc: 'media', roku: 'roku' };
+  let editId = profStore.list[0].id;
+  const saveProfiles = () => { try { localStorage.setItem('mr.profiles', JSON.stringify(profStore)); } catch (_) {} };
+  const profById = (id) => profStore.list.find((p) => p.id === id);
+  const activeProfile = () => profById(isRoku() ? profStore.roku : profStore.pc) || profStore.list[0];
+  const editing = () => profById(editId) || profStore.list[0];
+
+  function runAction(a) {
+    switch (a) {
+      case 'none': case undefined: return;
+      case 'lclick': case 'rclick': case 'dblclick':
+        if (isRoku()) send(a === 'lclick' ? 'select' : a === 'rclick' ? 'back' : 'info'); else enqueue('/m', { b: a });
+        return;
+      case 'select': send(isRoku() ? 'select' : 'enter'); return;
+      case 'back': send(isRoku() ? 'back' : 'esc'); return;
+      case 'home': if (isRoku()) send('home'); else goTo('player'); return;
+      case 'fullscreen': if (!isRoku()) send('f'); return;
+      case 'keyboard': if (kbar.classList.contains('is-open')) closeKbar(); else openKbar(false); return;
+      case 'search': if (isRoku()) { send('search'); setTimeout(() => openKbar(false), 500); } else { enqueue('/type', { t: '/' }); setTimeout(poll, 400); } return;
+      case 'info': if (isRoku()) send('info'); return;
+      case 'power': if (isRoku()) send('power'); return;
+      case 'preview': goTo('pad'); modeSeg.select(screenOn ? 0 : 1); return;
+      case 'nexttab': tabs.select((tabs.index + 1) % tabBtns.length); return;
+      case 'prevtab': tabs.select((tabs.index - 1 + tabBtns.length) % tabBtns.length); return;
+      default: send(a);
+    }
+  }
+
+  // estado del mando
+  const held = new Map();                 // botón -> {timer}
+  const axesNow = [0, 0, 0, 0, 0, 0, 0, 0];
+  let padDev = -1, stickLoop = 0, lastStickT = 0, dpadStick = { dir: '', next: 0 }, volStick = { dir: '', next: 0 };
+  const gpEl = $('gp');
+
+  function lightButton(b, on) {
+    gpEl.querySelectorAll(`[data-b="${b}"]`).forEach((n) => n.classList.toggle('on', on));
+    const row = document.querySelector(`.maprow[data-b="${b}"]`);
+    if (row) row.querySelector('.glyph').classList.toggle('on', on);
+    if (on && row && tabs.index === 3) {
+      row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash');
+      row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      setTimeout(() => row.classList.remove('flash'), 900);
+    }
+  }
+
+  function buttonEvent(b, down) {
+    if (!BUTTONS.includes(b)) return;
+    const was = held.has(b);
+    if (down === was) return;               // evita duplicados (tecla + eje)
+    lightButton(b, down);
+    if (down) {
+      const a = activeProfile().map[b];
+      const h = { timer: 0 }; held.set(b, h);
+      runAction(a);
+      if (REPEAT.has(a)) h.timer = setTimeout(function rep() { if (!held.has(b)) return; runAction(a); h.timer = setTimeout(rep, 110); }, 420);
+    } else {
+      const h = held.get(b); if (h) clearTimeout(h.timer);
+      held.delete(b);
+    }
+  }
+
+  function axesEvent(a) {
+    for (let i = 0; i < 8; i++) axesNow[i] = +a[i] || 0;
+    // cruceta como "hat" y gatillos analógicos -> botones
+    const hx = axesNow[6], hy = axesNow[7];
+    buttonEvent('LEFT', hx < -0.5); buttonEvent('RIGHT', hx > 0.5); buttonEvent('UP', hy < -0.5); buttonEvent('DOWN', hy > 0.5);
+    if (axesNow[4] > 0.55) buttonEvent('LT', true); else if (axesNow[4] < 0.3 && held.has('LT')) buttonEvent('LT', false);
+    if (axesNow[5] > 0.55) buttonEvent('RT', true); else if (axesNow[5] < 0.3 && held.has('RT')) buttonEvent('RT', false);
+    drawSticks();
+    if (!stickLoop) { lastStickT = performance.now(); stickLoop = requestAnimationFrame(stickTick); }
+  }
+
+  function drawSticks() {
+    $('gpL').style.transform = `translate(${axesNow[0] * 7}px, ${axesNow[1] * 7}px)`;
+    $('gpR').style.transform = `translate(${axesNow[2] * 7}px, ${axesNow[3] * 7}px)`;
+  }
+
+  function stickVec(x, y, dead) {
+    const m = Math.hypot(x, y); if (m <= dead) return null;
+    const k = Math.min(1, (m - dead) / (1 - dead));
+    return { x: x / m, y: y / m, k };
+  }
+
+  function dirStick(v, st, actFor) {
+    if (!v || v.k < 0.45) { st.dir = ''; return; }
+    const dir = Math.abs(v.x) > Math.abs(v.y) ? (v.x > 0 ? 'right' : 'left') : (v.y > 0 ? 'down' : 'up');
+    const now = performance.now();
+    if (dir !== st.dir) { st.dir = dir; st.next = now + 380; runAction(actFor(dir)); return; }
+    if (now >= st.next) { st.next = now + (260 - v.k * 150); runAction(actFor(dir)); }
+  }
+
+  function stickTick(now) {
+    const dt = Math.min(0.05, (now - lastStickT) / 1000); lastStickT = now;
+    const p = activeProfile(), dead = (p.dead ?? 15) / 100, speed = 250 + (p.speed ?? 50) * 22;   // px/s a fondo
+    let active = false;
+    [[p.stickL, axesNow[0], axesNow[1]], [p.stickR, axesNow[2], axesNow[3]]].forEach(([mode, x, y], i) => {
+      const v = stickVec(x, y, dead); if (v) active = true;
+      const st = i ? volStick : dpadStick;
+      if (mode === 'mouse' && !isRoku()) { if (v) { const c = Math.pow(v.k, 1.7) * speed * dt; enqueueMove(v.x * c, v.y * c); } }
+      else if (mode === 'scroll' && !isRoku()) { if (v) { const c = Math.pow(v.k, 1.4) * 1100 * dt; enqueueMove(0, 0, v.x * c * 0.7, -v.y * c); } }
+      else if (mode === 'volume') dirStick(v && Math.abs(v.y) > Math.abs(v.x) ? v : null, st, (d) => (d === 'up' ? 'volup' : 'voldown'));
+      else if (mode !== 'none') dirStick(v, st, (d) => d);   // dpad, o ratón/desplazar en Roku
+    });
+    stickLoop = active ? requestAnimationFrame(stickTick) : 0;
+  }
+
+  window.__pad = (ev) => {
+    if (!ev) return;
+    if (ev.dev !== undefined && ev.dev !== padDev) { padDev = ev.dev; refreshPads(); }
+    if (ev.t === 'btn') buttonEvent(ev.b, !!ev.down);
+    else if (ev.t === 'axes') axesEvent(ev.a || []);
+  };
+
+  function padKind(d) {
+    const n = (d.name || '').toLowerCase();
+    if (d.vendor === 0x054c || /dualsense|wireless controller|dualshock|playstation|ps4|ps5/.test(n)) {
+      const prod = d.product;
+      const label = prod === 0x0ce6 || /dualsense/.test(n) ? 'DualSense' : prod === 0x0df2 ? 'DualSense Edge' : 'DualShock 4';
+      return { set: 'sony', label };
+    }
+    if (d.vendor === 0x045e || /xbox|microsoft/.test(n)) return { set: 'xbox', label: 'Xbox' };
+    return { set: 'xbox', label: 'Genérico' };
+  }
+
+  function refreshPads() {
+    let list = [];
+    try { list = window.Android && Android.gamepads ? JSON.parse(Android.gamepads()) : []; } catch (_) { list = []; }
+    if (!list.length && navigator.getGamepads) {
+      list = Array.from(navigator.getGamepads()).filter(Boolean).map((g) => ({ id: g.index, name: g.id, vendor: 0, product: 0 }));
+    }
+    const d = list.find((x) => x.id === padDev) || list[0];
+    gpEl.classList.toggle('is-off', !d);
+    if (!d) { $('padName').textContent = 'Ningún mando conectado'; $('padType').textContent = ''; $('padHint2').hidden = false; return; }
+    const k = padKind(d);
+    if (glyphSet !== k.set) { glyphSet = k.set; renderMap(); }
+    $('padName').textContent = d.name || 'Mando'; $('padType').textContent = k.label + (list.length > 1 ? ` · ${list.length} mandos` : '');
+    $('padHint2').hidden = true;
+    gpEl.querySelectorAll('[data-g]').forEach((t) => { t.textContent = glyph(t.dataset.g); });
+  }
+  window.__padDevices = () => { const before = $('padName').textContent; refreshPads(); const now = $('padName').textContent; if (before !== now && now !== 'Ningún mando conectado') toast('Mando conectado: ' + now); };
+
+  // Respaldo con la Gamepad API del navegador (si no hay puente nativo)
+  if (!(window.Android && Android.gamepads) && navigator.getGamepads) {
+    const STD = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'BACK', 'START', 'LS', 'RS', 'UP', 'DOWN', 'LEFT', 'RIGHT', 'HOME'];
+    let raf = 0;
+    const loop = () => {
+      const g = Array.from(navigator.getGamepads()).find(Boolean);
+      if (!g) { raf = 0; return; }
+      if (padDev !== g.index) { padDev = g.index; refreshPads(); }
+      g.buttons.forEach((b, i) => { if (STD[i] && STD[i] !== 'LT' && STD[i] !== 'RT') buttonEvent(STD[i], b.pressed); });
+      const ax = g.axes;
+      axesEvent([ax[0] || 0, ax[1] || 0, ax[2] || 0, ax[3] || 0, g.buttons[6] ? g.buttons[6].value : 0, g.buttons[7] ? g.buttons[7].value : 0, 0, 0]);
+      raf = requestAnimationFrame(loop);
+    };
+    window.addEventListener('gamepadconnected', () => { refreshPads(); if (!raf) raf = requestAnimationFrame(loop); });
+    window.addEventListener('gamepaddisconnected', () => refreshPads());
+  }
+
+  // ---- UI de perfiles
+  const optionsHtml = (list, sel) => list.map(([v, l]) => `<option value="${v}"${v === sel ? ' selected' : ''}>${l}</option>`).join('');
+  function renderProfiles() {
+    const chips = $('profChips'); chips.innerHTML = '';
+    profStore.list.forEach((p) => {
+      const b = document.createElement('button'); b.className = 'profchip' + (p.id === editId ? ' is-active' : ''); b.textContent = p.name;
+      b.addEventListener('click', () => { editId = p.id; haptic(6); renderProfiles(); renderMap(); });
+      chips.appendChild(b);
+    });
+    const opts = profStore.list.map((p) => [p.id, p.name]);
+    $('profPc').innerHTML = optionsHtml(opts, profStore.pc);
+    $('profRoku').innerHTML = optionsHtml(opts, profStore.roku);
+    $('profDel').disabled = profStore.list.length < 2;
+  }
+  let stickSync = true;
+  function renderMap() {
+    const p = editing();
+    $('mapFor').textContent = '· ' + p.name;
+    const list = $('mapList'); list.innerHTML = '';
+    BUTTONS.forEach((b) => {
+      const row = document.createElement('div'); row.className = 'maprow'; row.dataset.b = b;
+      row.innerHTML = `<span class="glyph">${glyph(b)}</span><select>${optionsHtml(ACTIONS, p.map[b] || 'none')}</select>`;
+      row.querySelector('select').addEventListener('change', (e) => { p.map[b] = e.target.value; saveProfiles(); haptic(6); });
+      list.appendChild(row);
+    });
+    $('stickL').innerHTML = optionsHtml(STICK_ACTIONS, p.stickL || 'mouse');
+    $('stickR').innerHTML = optionsHtml(STICK_ACTIONS, p.stickR || 'scroll');
+    stickSync = true; speedSlider.setValue(p.speed ?? 50, false); deadSlider.setValue(p.dead ?? 15, false); stickSync = false;
+  }
+  const speedSlider = MK.slider($('stickSpeed'), { min: 5, max: 100, value: editing().speed ?? 55, trails: 1, onInput: (v) => { if (!stickSync) { editing().speed = v; saveProfiles(); } } });
+  const deadSlider = MK.slider($('stickDead'), { min: 0, max: 45, value: editing().dead ?? 15, trails: 1, onInput: (v) => { if (!stickSync) { editing().dead = v; saveProfiles(); } } });
+  $('stickL').addEventListener('change', (e) => { editing().stickL = e.target.value; saveProfiles(); });
+  $('stickR').addEventListener('change', (e) => { editing().stickR = e.target.value; saveProfiles(); });
+  $('profPc').addEventListener('change', (e) => { profStore.pc = e.target.value; saveProfiles(); toast('Perfil para PC: ' + profById(e.target.value).name); });
+  $('profRoku').addEventListener('change', (e) => { profStore.roku = e.target.value; saveProfiles(); toast('Perfil para TV: ' + profById(e.target.value).name); });
+  const newId = () => 'p' + Date.now().toString(36);
+  $('profNew').addEventListener('click', () => {
+    const name = (prompt('Nombre del nuevo perfil', 'Mi perfil') || '').trim(); if (!name) return;
+    const p = { id: newId(), name, stickL: 'mouse', stickR: 'scroll', speed: 55, dead: 15, map: Object.fromEntries(BUTTONS.map((b) => [b, 'none'])) };
+    profStore.list.push(p); editId = p.id; saveProfiles(); renderProfiles(); renderMap();
+  });
+  $('profDup').addEventListener('click', () => {
+    const src = editing(); const p = JSON.parse(JSON.stringify(src)); p.id = newId(); p.name = src.name + ' (copia)';
+    profStore.list.push(p); editId = p.id; saveProfiles(); renderProfiles(); renderMap(); toast('Perfil duplicado');
+  });
+  $('profRen').addEventListener('click', () => {
+    const p = editing(); const name = (prompt('Nuevo nombre', p.name) || '').trim(); if (!name) return;
+    p.name = name; saveProfiles(); renderProfiles(); renderMap();
+  });
+  $('profDel').addEventListener('click', () => {
+    if (profStore.list.length < 2) return;
+    const p = editing(); if (!confirm(`¿Borrar el perfil “${p.name}”?`)) return;
+    profStore.list = profStore.list.filter((x) => x.id !== p.id);
+    if (profStore.pc === p.id) profStore.pc = profStore.list[0].id;
+    if (profStore.roku === p.id) profStore.roku = profStore.list[0].id;
+    editId = profStore.list[0].id; saveProfiles(); renderProfiles(); renderMap();
+  });
+  renderProfiles(); renderMap(); refreshPads();
 
   // ---------------- sondeo ----------------
   let pollT = 0, fails = 0;
@@ -609,47 +938,145 @@
     return { type: 'roku', host, name, model: xtext(d, 'model-name'), isTv: xtext(d, 'is-tv') === 'true' };
   }
 
+  // ---- escáner del Wi-Fi: todos los dispositivos, y los compatibles arriba
+  const PORTS = [8765, 8060, 80, 443, 8080, 22, 445, 139, 3389, 548, 62078, 8008, 8009, 9100, 631, 554, 5555, 7000, 1883, 5000];
+  const PORT_TAG = { 80: 'web', 443: 'https', 8080: 'web', 22: 'SSH', 445: 'archivos', 139: 'NetBIOS', 3389: 'escritorio remoto', 548: 'AFP', 62078: 'iOS',
+    8008: 'Cast', 8009: 'Cast', 9100: 'impresión', 631: 'impresión', 554: 'vídeo RTSP', 5555: 'ADB', 7000: 'AirPlay', 1883: 'MQTT', 5000: 'UPnP', 8765: 'MediaRemote', 8060: 'Roku' };
+  const KIND_ICON = {
+    router: '<svg viewBox="0 0 24 24"><rect x="2" y="13" width="20" height="7" rx="2"/><path d="M6 17h.01M10 17h.01M8 13l-2-6M16 13l2-6"/></svg>',
+    tv: tvIcon, pc: pcIcon,
+    cast: '<svg viewBox="0 0 24 24"><path d="M2 16a6 6 0 0 1 6 6M2 12a10 10 0 0 1 10 10M2 20h.01"/><path d="M6 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/></svg>',
+    phone: '<svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg>',
+    apple: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2"/><path d="m9 21 3-4 3 4z"/></svg>',
+    printer: '<svg viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/></svg>',
+    camera: '<svg viewBox="0 0 24 24"><path d="M3 7h12l5-3v12l-5-3H3z"/><circle cx="9" cy="10" r="2"/></svg>',
+    iot: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14M8 8a5 5 0 0 0 0 8M16 8a5 5 0 0 1 0 8"/></svg>',
+    unknown: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.7M12 17h.01"/></svg>',
+  };
+  function classify(d, gateway) {
+    const o = new Set(d.open || []);
+    const t = [d.server, d.fname, d.manu, d.model, d.host].filter(Boolean).join(' ').toLowerCase();
+    if (d.me) return ['phone', 'Este celular'];
+    if (d.ip === gateway) return ['router', 'Router / módem'];
+    if (o.has(8060) || /roku/.test(t)) return ['tv', 'TV Roku'];
+    if (o.has(8008) || o.has(8009) || /chromecast|google ?tv|nest/.test(t)) return ['cast', 'Chromecast / Google TV'];
+    if (o.has(62078) || /iphone|ipad/.test(t)) return ['phone', 'iPhone / iPad'];
+    if (o.has(7000) || /airplay|apple ?tv|macbook|imac/.test(t)) return ['apple', 'Apple TV / Mac'];
+    if (o.has(9100) || o.has(631) || /printer|impresora|epson|canon|brother|laserjet|deskjet/.test(t)) return ['printer', 'Impresora'];
+    if (o.has(554) || /camera|cámara|ipcam|hikvision|dahua|ezviz|tapo/.test(t)) return ['camera', 'Cámara'];
+    if (/samsung|lg|webos|tizen|bravia|hisense|tcl|vizio|smart ?tv|televis/.test(t)) return ['tv', 'Smart TV'];
+    if (o.has(5555) || /android/.test(t)) return ['tv', 'Android / Android TV'];
+    if (o.has(445) || o.has(139) || o.has(3389) || /desktop-|laptop-|windows/.test(t)) return ['pc', 'PC Windows'];
+    if (o.has(548)) return ['pc', 'Mac'];
+    if (o.has(22)) return ['pc', 'PC / servidor'];
+    if (/xbox|playstation|ps4|ps5|nintendo|switch/.test(t)) return ['tv', 'Consola'];
+    if (/galaxy|redmi|xiaomi|pixel|huawei|motorola|oppo|vivo|phone/.test(t)) return ['phone', 'Celular'];
+    if (o.has(1883) || /esp|tuya|shelly|sonoff|alexa|echo|smart ?plug/.test(t)) return ['iot', 'Domótica'];
+    if (o.has(80) || o.has(443) || o.has(8080) || o.has(5000)) return ['iot', 'Dispositivo con página web'];
+    return ['unknown', 'Dispositivo'];
+  }
+  const others = $('others');
+  function addOther(d, gateway) {
+    const [kind, label] = classify(d, gateway);
+    let li = others.querySelector(`[data-ip="${d.ip}"]`);
+    if (!li) {
+      li = document.createElement('li'); li.dataset.ip = d.ip;
+      const items = Array.from(others.children);
+      const key = (ip) => +ip.split('.').pop();
+      const before = items.find((x) => key(x.dataset.ip) > key(d.ip));
+      others.insertBefore(li, before || null);
+    }
+    li.className = d.me ? 'is-me' : '';
+    const name = d.me ? `Este celular${d.model ? ' · ' + d.model : ''}` : (d.fname || (d.host ? d.host.split('.')[0] : '') || label);
+    li.innerHTML = `${KIND_ICON[kind] || KIND_ICON.unknown}<div><b></b><small></small><div class="tags"></div></div><span class="kind"></span>`;
+    li.querySelector('b').textContent = name;
+    li.querySelector('small').textContent = d.ip + (d.manu || d.model ? ' · ' + [d.manu, d.model].filter(Boolean).join(' ') : '');
+    li.querySelector('.kind').textContent = label;
+    const tags = li.querySelector('.tags');
+    [...new Set((d.open || []).map((p) => PORT_TAG[p]).filter(Boolean))].slice(0, 5).forEach((t) => { const i = document.createElement('i'); i.textContent = t; tags.appendChild(i); });
+    $('grpOther').hidden = false; $('otherCount').textContent = `· ${others.children.length}`;
+  }
+  function nativeCall(fn, ...args) {
+    return new Promise((res) => {
+      const id = 'c' + (++nativeSeq); nativeCbs[id] = (r) => res(r.body);
+      Android[fn](id, ...args);
+      setTimeout(() => { if (nativeCbs[id]) { delete nativeCbs[id]; res(''); } }, 6000);
+    });
+  }
+  async function upnpInfo(loc) {
+    const r = await nativeReq('GET', loc, 2000); if (r.status !== 200) return {};
+    const d = xml(r.body);
+    return { fname: xtext(d, 'friendlyName'), manu: xtext(d, 'manufacturer'), model: xtext(d, 'modelName') };
+  }
+
   $('scanBtn').addEventListener('click', async () => {
     if (scanning) return;
-    let ip = '';
-    try { ip = (window.Android && Android.getLocalIp()) || ''; } catch (_) {}
+    let net = {};
+    try { net = window.Android && Android.netInfo ? JSON.parse(Android.netInfo()) : {}; } catch (_) { net = {}; }
+    let ip = net.ip || '';
+    try { if (!ip) ip = (window.Android && Android.getLocalIp()) || ''; } catch (_) {}
     if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip)) ip = ($('ipInput').value.match(/^\d+\.\d+\.\d+\.\d+/) || [cfg.host || ''])[0].split(':')[0];
     if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip)) { toast('No sé tu red: conéctate al Wi-Fi o escribe la IP', true); return; }
     scanning = true; haptic();
     const btn = $('scanBtn'), bar = $('scanBar'), fill = bar.firstElementChild;
-    btn.classList.add('is-busy'); btn.querySelector('span').textContent = 'Buscando…';
+    btn.classList.add('is-busy'); btn.querySelector('span').textContent = 'Escaneando…';
     bar.classList.add('on'); fill.style.width = '0';
-    found.innerHTML = '';
+    found.innerHTML = ''; others.innerHTML = ''; $('grpOther').hidden = true; $('grpCompat').hidden = true;
+    const gateway = net.gateway || ip.split('.').slice(0, 3).join('.') + '.1';
+    $('netInfo').innerHTML = `<span>Tu celular <b>${ip}</b></span><span>Router <b>${gateway}</b></span>`;
     let hits = 0;
+    const native = hasNative() && !!Android.probeHost;
+    const seen = {};                        // ip -> datos acumulados
+    const compatAdd = (d) => { if (!found.querySelector(`[data-host="${d.host}"]`)) { hits++; addFound(d); $('grpCompat').hidden = false; haptic(6); } };
 
-    // 1) TVs Roku por SSDP (instantáneo)
-    const ssdp = nativeSsdp('roku:ecp').then(async (locs) => {
-      for (const loc of locs) {
-        const m = String(loc).match(/\/\/([\d.]+):(\d+)/); if (!m) continue;
-        const info = await rokuInfo(`${m[1]}:${m[2]}`);
-        if (info) { hits++; addFound(info); haptic(6); }
+    if (native) addOther({ ip, me: true, model: net.model, open: [] }, gateway);
+
+    // 1) SSDP: TVs, Chromecast, routers, impresoras… anuncian su nombre
+    const ssdpTask = native ? Promise.all([nativeSsdp('roku:ecp'), nativeSsdp('ssdp:all', 3000)]).then(async ([rk, all]) => {
+      for (const r of [...rk, ...all]) {
+        const rip = r.ip || (String(r.loc).match(/\/\/([\d.]+)/) || [])[1]; if (!rip) continue;
+        const d = (seen[rip] = seen[rip] || { ip: rip, open: [] });
+        d.server = d.server || r.server;
+        if (/roku:ecp/i.test(r.st) || /roku/i.test(r.server)) {
+          const m = String(r.loc).match(/\/\/([\d.]+):(\d+)/);
+          if (m) { const info = await rokuInfo(`${m[1]}:${m[2]}`); if (info) { compatAdd(info); d.fname = info.name; d.open.push(8060); } }
+        } else if (r.loc && !d.fname) Object.assign(d, await upnpInfo(r.loc));
+        if (rip !== ip) addOther(d, gateway);
       }
-    });
-    // 2) PCs con MediaRemote (y TVs Roku si el SSDP está bloqueado) por la subred
+    }) : Promise.resolve();
+
+    // 2) Recorre la subred: puertos típicos de cada tipo de equipo
     const base = ip.split('.').slice(0, 3).join('.');
     const hosts = Array.from({ length: 254 }, (_, i) => `${base}.${i + 1}`).filter((h) => h !== ip);
     let done = 0, idx = 0;
-    const tryRoku = hasNative();
     async function worker() {
       while (idx < hosts.length) {
         const h = hosts[idx++];
-        const [pc, tv] = await Promise.all([probe(`${h}:${PORT}`), tryRoku ? rokuInfo(`${h}:${ROKU_PORT}`) : null]);
-        if (pc) { hits++; addFound({ type: 'pc', host: `${h}:${PORT}`, name: pc.name || h }); haptic(6); }
-        if (tv && !found.querySelector(`[data-host="${tv.host}"]`)) { hits++; addFound(tv); haptic(6); }
+        if (native) {
+          let res = {}; try { res = JSON.parse(await nativeCall('probeHost', h, PORTS.join(','), 450)); } catch (_) { res = {}; }
+          if (res.alive || (res.open && res.open.length) || seen[h]) {
+            const d = (seen[h] = seen[h] || { ip: h, open: [] });
+            d.open = [...new Set([...(d.open || []), ...(res.open || [])])];
+            if (d.open.includes(PORT)) { const pc = await probe(`${h}:${PORT}`); if (pc) { compatAdd({ type: 'pc', host: `${h}:${PORT}`, name: pc.name || h }); d.fname = d.fname || pc.name; } }
+            if (d.open.includes(ROKU_PORT) && !found.querySelector(`[data-host="${h}:${ROKU_PORT}"]`)) { const tv = await rokuInfo(`${h}:${ROKU_PORT}`); if (tv) { compatAdd(tv); d.fname = d.fname || tv.name; } }
+            addOther(d, gateway);
+            nativeCall('resolveName', h).then((n) => { if (n) { d.host = n; addOther(d, gateway); } });
+          }
+        } else {                             // navegador: solo PCs con MediaRemote
+          const pc = await probe(`${h}:${PORT}`);
+          if (pc) compatAdd({ type: 'pc', host: `${h}:${PORT}`, name: pc.name || h });
+        }
         fill.style.width = `${(++done / hosts.length) * 100}%`;
       }
     }
-    await Promise.all([ssdp, ...Array.from({ length: 32 }, worker)]);
+    await Promise.all([ssdpTask, ...Array.from({ length: native ? 32 : 40 }, worker)]);
     scanning = false;
-    btn.classList.remove('is-busy'); btn.querySelector('span').textContent = 'Buscar de nuevo';
+    btn.classList.remove('is-busy'); btn.querySelector('span').textContent = 'Escanear de nuevo';
     setTimeout(() => bar.classList.remove('on'), 400);
-    if (!hits) found.innerHTML = '<li class="empty">No encontré nada. ¿El PC tiene MediaRemote abierto o la TV está encendida en el mismo Wi-Fi?</li>';
-    else if (hits === 1) found.firstElementChild.click();
+    const total = others.children.length;
+    if (native) $('netInfo').insertAdjacentHTML('beforeend', `<span><b>${total}</b> dispositivos</span><span><b>${hits}</b> compatibles</span>`);
+    if (!hits) { found.innerHTML = '<li class="empty">Ningún PC con MediaRemote ni TV Roku. Revisa que estén encendidos y en el mismo Wi-Fi.</li>'; $('grpCompat').hidden = false; }
+    else if (hits === 1 && !hasCfg()) found.firstElementChild.click();
   });
 
   $('ipBtn').addEventListener('click', async () => {
@@ -713,6 +1140,7 @@
   // ---------------- arranque ----------------
   if (cfg.host) $('ipInput').value = cfg.host.replace(/:\d+$/, '');
   devices.forEach((d) => addFound(d, true));
+  if (devices.length) $('grpCompat').hidden = false;
   applyMode();
   setOnline(false, hasCfg());
   if (hasCfg()) poll();

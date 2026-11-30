@@ -27,8 +27,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 PORT = int(os.environ.get("MEDIAREMOTE_PORT", "8765"))
-VERSION = "1.1"
+VERSION = "1.2"
 IS_WIN = sys.platform == "win32"
+
+if IS_WIN:  # coordenadas en píxeles reales (pantallas con escala 125 %, 150 %…)
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:  # noqa: BLE001
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:  # noqa: BLE001
+            pass
 
 # ---------------------------------------------------------------- PIN
 PIN_FILE = os.path.join(os.path.expanduser("~"), ".mediaremote_pin")
@@ -128,6 +137,68 @@ def mouse_move(dx, dy):
     pt = wintypes.POINT()
     ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
     ctypes.windll.user32.SetCursorPos(pt.x + int(dx), pt.y + int(dy))
+
+
+def screen_size():
+    if not IS_WIN:
+        return 1920, 1080
+    u = ctypes.windll.user32
+    return u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+
+
+def mouse_abs(ax, ay):
+    """Mueve el cursor a una posición relativa (0-1) de la pantalla principal."""
+    w, h = screen_size()
+    x, y = int(max(0.0, min(1.0, ax)) * (w - 1)), int(max(0.0, min(1.0, ay)) * (h - 1))
+    if IS_WIN:
+        ctypes.windll.user32.SetCursorPos(x, y)
+    else:
+        print(f"[simulado] cursor -> {x},{y}")
+
+
+def cursor_pos():
+    if not IS_WIN:
+        return None
+    pt = wintypes.POINT()
+    ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+    return pt.x, pt.y
+
+
+# ---------------------------------------------------------------- vista previa de pantalla (Pillow)
+_grab_lock = threading.Lock()
+
+
+def frame_jpeg(width=960, quality=60):
+    """Captura la pantalla principal, dibuja el cursor y la devuelve como JPEG."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+    width = max(160, min(3840, int(width)))
+    quality = max(20, min(90, int(quality)))
+    with _grab_lock:
+        if IS_WIN:
+            from PIL import ImageGrab
+            img = ImageGrab.grab()
+        else:  # imagen de prueba fuera de Windows
+            img = Image.new("RGB", (1920, 1080), (24, 32, 52))
+            d = ImageDraw.Draw(img)
+            d.rectangle([80, 80, 1840, 1000], outline=(69, 224, 184), width=6)
+            d.text((120, 120), time.strftime("MediaRemote %H:%M:%S"), fill=(255, 255, 255))
+        sw, sh = img.size
+        cur = cursor_pos()
+        if cur:
+            d = ImageDraw.Draw(img)
+            x, y = cur
+            r = max(6, sw // 160)
+            d.ellipse([x - r, y - r, x + r, y + r], outline=(255, 255, 255), width=max(2, r // 3))
+            d.ellipse([x - r // 3, y - r // 3, x + r // 3, y + r // 3], fill=(69, 224, 184))
+        if sw > width:
+            img = img.resize((width, max(1, round(sh * width / sw))), Image.BILINEAR)
+        import io
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, "JPEG", quality=quality, optimize=False)
+        return buf.getvalue(), sw, sh
 
 
 _MOUSE = {"ldown": 0x2, "lup": 0x4, "rdown": 0x8, "rup": 0x10, "mdown": 0x20, "mup": 0x40}
@@ -444,6 +515,11 @@ class Handler(BaseHTTPRequestHandler):
                 sx, sy = float(q.get("sx", 0)), float(q.get("sy", 0))
             except ValueError:
                 return self._send(400, {"error": "valores"})
+            if "ax" in q and "ay" in q:
+                try:
+                    mouse_abs(float(q["ax"]), float(q["ay"]))
+                except ValueError:
+                    return self._send(400, {"error": "valores"})
             if dx or dy:
                 mouse_move(dx, dy)
             if sx or sy:
@@ -453,6 +529,21 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"error": "botón"})
                 mouse_button(q["b"])
             return self._send(200, {"ok": True})
+        if u.path == "/frame":
+            res = frame_jpeg(q.get("w", "960"), q.get("q", "60"))
+            if not res:
+                return self._send(501, {"error": "Instala Pillow en el PC para la vista previa"})
+            data, sw, sh = res
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Expose-Headers", "X-Screen")
+            self.send_header("X-Screen", f"{sw}x{sh}")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if u.path == "/type":
             t = q.get("t", "")[:2000]
             back = min(200, int(q.get("back", "0") or 0))

@@ -80,11 +80,18 @@
     <section class="mk-vview view view--pad" data-mk-view-id="pad">
       <div class="vhead vhead--row" data-mk-i>
         <div><h2>Trackpad</h2><p>1 dedo mueve · toca = clic · 2 dedos desplazan</p></div>
-        <div class="mk-vglass mk-seg" id="sensSeg"><button class="mk-seg__btn">Lento</button><button class="mk-seg__btn is-active">Normal</button><button class="mk-seg__btn">Rápido</button></div>
+        <div class="mk-vglass mk-seg" id="modeSeg"><button class="mk-seg__btn is-active">Trackpad</button><button class="mk-seg__btn">Pantalla</button></div>
+      </div>
+      <div class="padbar" data-mk-i>
+        <div class="mk-vglass mk-seg pad-only" id="sensSeg"><button class="mk-seg__btn">Lento</button><button class="mk-seg__btn is-active">Normal</button><button class="mk-seg__btn">Rápido</button></div>
+        <div class="mk-vglass mk-seg screen-only" id="resSeg"><button class="mk-seg__btn">360p</button><button class="mk-seg__btn is-active">540p</button><button class="mk-seg__btn">720p</button><button class="mk-seg__btn">1080p</button></div>
+        <span class="screen-only fps" id="fps">— fps</span>
       </div>
 
       <div class="pad mk-vglass" id="pad" data-mk-i>
         <div class="pad__grid"></div>
+        <img class="pad__screen" id="screenImg" alt="">
+        <div class="pad__msg" id="screenMsg"></div>
         <span class="pad__hint" id="padHint">Toca con 2 dedos para clic derecho<br>Mantén pulsado para arrastrar</span>
         <span class="pad__badge" id="padBadge"></span>
       </div>
@@ -148,16 +155,70 @@
       </div>
     </section>
 
+    <!-- ============ MANDOS ============ -->
+    <section class="mk-vview view" data-mk-view-id="pads">
+      <div class="vhead" data-mk-i><h2>Mandos</h2><p>DualShock 4 · DualSense · Xbox — conéctalo por Bluetooth al celular</p></div>
+
+      <div class="mk-vglass card padcard" data-mk-i>
+        <div class="padcard__head"><span class="padcard__name" id="padName">Ningún mando conectado</span><span class="padcard__type" id="padType"></span></div>
+        <svg class="gp" id="gp" viewBox="0 0 320 190" aria-hidden="true">
+          <path class="gp__body" d="M80 40h160c34 0 52 30 60 70 8 42-6 72-30 72-18 0-28-14-40-32-6-9-12-12-22-12H112c-10 0-16 3-22 12-12 18-22 32-40 32-24 0-38-30-30-72 8-40 26-70 60-70z"/>
+          <rect class="gp__b" data-b="LT" x="58" y="6" width="52" height="16" rx="8"/><rect class="gp__b" data-b="RT" x="210" y="6" width="52" height="16" rx="8"/>
+          <rect class="gp__b" data-b="LB" x="54" y="26" width="60" height="10" rx="5"/><rect class="gp__b" data-b="RB" x="206" y="26" width="60" height="10" rx="5"/>
+          <g class="gp__dpad"><rect class="gp__b" data-b="UP" x="66" y="62" width="18" height="20" rx="4"/><rect class="gp__b" data-b="DOWN" x="66" y="98" width="18" height="20" rx="4"/>
+            <rect class="gp__b" data-b="LEFT" x="46" y="81" width="20" height="18" rx="4"/><rect class="gp__b" data-b="RIGHT" x="84" y="81" width="20" height="18" rx="4"/></g>
+          <g class="gp__face"><circle class="gp__b" data-b="Y" cx="245" cy="68" r="11"/><circle class="gp__b" data-b="A" cx="245" cy="112" r="11"/>
+            <circle class="gp__b" data-b="X" cx="223" cy="90" r="11"/><circle class="gp__b" data-b="B" cx="267" cy="90" r="11"/>
+            <text data-g="Y" x="245" y="72">Y</text><text data-g="A" x="245" y="116">A</text><text data-g="X" x="223" y="94">X</text><text data-g="B" x="267" y="94">B</text></g>
+          <rect class="gp__b" data-b="BACK" x="128" y="66" width="18" height="10" rx="5"/><rect class="gp__b" data-b="START" x="174" y="66" width="18" height="10" rx="5"/>
+          <circle class="gp__b" data-b="HOME" cx="160" cy="98" r="9"/>
+          <g class="gp__stick" id="gpL"><circle class="gp__well" cx="120" cy="132" r="20"/><circle class="gp__b gp__cap" data-b="LS" cx="120" cy="132" r="12"/></g>
+          <g class="gp__stick" id="gpR"><circle class="gp__well" cx="200" cy="132" r="20"/><circle class="gp__b gp__cap" data-b="RS" cx="200" cy="132" r="12"/></g>
+        </svg>
+        <p class="hint" id="padHint2">Empareja el mando en Ajustes › Bluetooth del celular. DualShock 4: mantén PS + Share. DualSense: PS + Crear. Xbox: botón de emparejar.</p>
+      </div>
+
+      <div class="mk-vglass card" data-mk-i>
+        <div class="row-between"><h4 class="sec m0">Perfiles</h4>
+          <div class="ptools"><button class="mini" id="profNew">Nuevo</button><button class="mini" id="profDup">Duplicar</button><button class="mini" id="profRen">Renombrar</button><button class="mini danger" id="profDel">Borrar</button></div></div>
+        <div class="profchips" id="profChips"></div>
+        <div class="autoprof">
+          <label>Perfil para <b>PC</b><select id="profPc"></select></label>
+          <label>Perfil para <b>TV Roku</b><select id="profRoku"></select></label>
+        </div>
+      </div>
+
+      <div class="mk-vglass card" data-mk-i>
+        <h4 class="sec m0">Botones <small id="mapFor"></small></h4>
+        <p class="hint left">Pulsa un botón del mando para ir a su fila.</p>
+        <div class="maplist" id="mapList"></div>
+      </div>
+
+      <div class="mk-vglass card" data-mk-i>
+        <h4 class="sec m0">Sticks</h4>
+        <div class="sticks">
+          <label>Stick izquierdo<select id="stickL"></select></label>
+          <label>Stick derecho<select id="stickR"></select></label>
+        </div>
+        <div class="sensrow"><span>Velocidad</span><div id="stickSpeed"></div></div>
+        <div class="sensrow"><span>Zona muerta</span><div id="stickDead"></div></div>
+      </div>
+    </section>
+
     <!-- ============ CONEXIÓN ============ -->
     <section class="mk-vview view" data-mk-view-id="connect">
-      <div class="vhead" data-mk-i><h2>Conectar con tu PC</h2><p>Mismo Wi-Fi · PC con <b>MediaRemote</b> o TV <b>Roku</b> (HKPro, TCL, onn…)</p></div>
+      <div class="vhead" data-mk-i><h2>Dispositivos</h2><p>Mismo Wi-Fi · PC con <b>MediaRemote</b> o TV <b>Roku</b> (HKPro, TCL, onn…)</p></div>
 
       <div class="mk-vglass card" data-mk-i>
         <button class="mk-vbtn mk-vbtn--accent scan" id="scanBtn">
-          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><span>Buscar en mi red</span>
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><span>Escanear mi Wi-Fi</span>
         </button>
         <div class="scanbar" id="scanBar"><span></span></div>
+        <div class="netinfo" id="netInfo"></div>
+        <h4 class="sec grp" id="grpCompat" hidden>Compatibles</h4>
         <ul class="found" id="found"></ul>
+        <h4 class="sec grp" id="grpOther" hidden>Otros dispositivos en tu Wi-Fi <small id="otherCount"></small></h4>
+        <ul class="found others" id="others"></ul>
         <div class="manual">
           <input id="ipInput" inputmode="decimal" placeholder="o escribe la IP: 192.168.1.20" autocomplete="off">
           <button class="mk-vbtn ghost" id="ipBtn">Usar</button>
@@ -195,6 +256,7 @@
     <button class="mk-tab is-active" data-view="player"><svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg><span>Reproductor</span></button>
     <button class="mk-tab" data-view="pad"><svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><path d="M4 15h16M12 15v6"/></svg><span>Trackpad</span></button>
     <button class="mk-tab" data-view="keys"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg><span>Atajos</span></button>
+    <button class="mk-tab" data-view="pads"><svg viewBox="0 0 24 24"><path d="M6 11h4M8 9v4M15 12h.01M18 10h.01"/><path d="M17.3 5H6.7a4 4 0 0 0-4 3.6L2 15.5A2.9 2.9 0 0 0 7 17.6L9 15h6l2 2.6a2.9 2.9 0 0 0 5-2.1l-.7-6.9A4 4 0 0 0 17.3 5z"/></svg><span>Mandos</span></button>
     <button class="mk-tab" data-view="connect"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span class="mk-tab__badge" id="badge" hidden></span><span>Conexión</span></button>
   </nav>
 
