@@ -235,6 +235,37 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** Audio del PC en el celular (servicio nativo en primer plano). */
+        @JavascriptInterface
+        public void audioStart(String host, String pin) {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 11);
+                }
+                android.content.Intent i = new android.content.Intent(MainActivity.this, AudioService.class)
+                        .putExtra("host", host).putExtra("pin", pin);
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+            });
+        }
+
+        @JavascriptInterface
+        public void audioStop() {
+            runOnUiThread(() -> stopService(new android.content.Intent(MainActivity.this, AudioService.class)));
+        }
+
+        @JavascriptInterface
+        public String audioStatus() {
+            JSONObject o = new JSONObject();
+            try {
+                o.put("status", AudioService.status);
+                o.put("latency", AudioService.latencyMs);
+                o.put("level", AudioService.level);
+                o.put("host", AudioService.host);
+            } catch (Exception ignored) { }
+            return o.toString();
+        }
+
         /** Streaming de pantalla: Wi-Fi en modo baja latencia y pantalla siempre encendida. */
         @JavascriptInterface
         public void streaming(boolean on) {

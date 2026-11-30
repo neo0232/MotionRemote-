@@ -24,11 +24,13 @@ import struct
 import sys
 import threading
 import time
+import atexit
+import collections
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 PORT = int(os.environ.get("MEDIAREMOTE_PORT", "8765"))
-VERSION = "1.3"
+VERSION = "1.4"
 IS_WIN = sys.platform == "win32"
 
 if IS_WIN:  # coordenadas en píxeles reales (pantallas con escala 125 %, 150 %…)
@@ -442,6 +444,189 @@ class Streamer:
 STREAMER = Streamer()
 
 
+# ---------------------------------------------------------------- audio del PC → celular (sin pérdida)
+# WASAPI loopback (lo que suena en el PC) a 48 kHz, estéreo, float32: 3 Mbps, calidad de estudio.
+AUDIO_RATE, AUDIO_BLOCK = 48000, 960          # bloques de 20 ms
+
+
+class _SynthAudio:
+    """Tono de prueba fuera de Windows."""
+    def __init__(self):
+        self.ph, self.next = 0, time.perf_counter()
+
+    def read(self):
+        delay = self.next - time.perf_counter()
+        if delay > 0:
+            time.sleep(delay)
+        self.next = max(self.next + AUDIO_BLOCK / AUDIO_RATE, time.perf_counter())
+        t = (np.arange(AUDIO_BLOCK) + self.ph) / AUDIO_RATE
+        self.ph += AUDIO_BLOCK
+        tone = 0.2 * np.sin(2 * np.pi * 440 * t).astype(np.float32)
+        return np.stack([tone, tone], axis=1)
+
+    def close(self):
+        pass
+
+
+class _Loopback:
+    def __init__(self):
+        import soundcard as sc  # type: ignore
+        spk = sc.default_speaker()
+        self.name = spk.name
+        mic = sc.get_microphone(id=str(spk.name), include_loopback=True)
+        self.rec = mic.recorder(samplerate=AUDIO_RATE, channels=2, blocksize=AUDIO_BLOCK)
+        self.rec.__enter__()
+
+    def read(self):
+        return self.rec.record(numframes=AUDIO_BLOCK)
+
+    def close(self):
+        try:
+            self.rec.__exit__(None, None, None)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class AudioHub:
+    """Un hilo captura; cada cliente tiene su cola (si se atrasa, se descartan los bloques viejos)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.clients = []
+        self.thread = None
+        self.mode = "pc"               # pc | phone | both
+        self.mute_blocks = False       # la tarjeta silencia también la captura
+        self.we_muted = False
+        self.level = 0.0
+        self.err = ""
+
+    def available(self):
+        return np is not None
+
+    def subscribe(self):
+        q = collections.deque(maxlen=8)          # máx. ~160 ms de retraso acumulado
+        ev = threading.Event()
+        with self.lock:
+            self.clients.append((q, ev))
+            if not self.thread or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self._run, daemon=True, name="audio")
+                self.thread.start()
+        return q, ev
+
+    def unsubscribe(self, item):
+        with self.lock:
+            if item in self.clients:
+                self.clients.remove(item)
+            empty = not self.clients
+        if empty and self.mode == "phone":       # el celular se fue: el PC vuelve a sonar
+            self.set_mode("both", reason="cliente desconectado")
+
+    def _run(self):
+        src = None
+        try:
+            if IS_WIN:
+                try:
+                    if IS_WIN:
+                        try:
+                            import comtypes
+                            comtypes.CoInitialize()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    src = _Loopback()
+                    print("Audio: capturando", src.name, "· 48 kHz estéreo float32")
+                except Exception as e:  # noqa: BLE001
+                    self.err = f"No se pudo capturar el audio: {e}"
+                    print(self.err)
+                    return
+            else:
+                src = _SynthAudio()
+            silent_since = None
+            last_check = time.time()
+            while True:
+                with self.lock:
+                    if not self.clients:
+                        break
+                    targets = list(self.clients)
+                try:
+                    block = src.read()
+                except Exception as e:  # noqa: BLE001
+                    print("Audio reiniciado:", e)
+                    src.close()
+                    time.sleep(0.3)
+                    src = _Loopback() if IS_WIN else _SynthAudio()
+                    continue
+                block = np.ascontiguousarray(block, dtype="<f4")
+                self.level = float(np.sqrt(np.mean(block * block))) if block.size else 0.0
+                data = block.tobytes()
+                for q, ev in targets:
+                    q.append(data)
+                    ev.set()
+                # Verificación del modo "solo celular": ¿sigue llegando audio con el PC silenciado?
+                now = time.time()
+                if self.mode == "phone" and self.we_muted and now - last_check > 0.5:
+                    last_check = now
+                    playing = on_com(_sessions_peak, timeout=1.0, default=0.0) or 0.0
+                    if playing > 0.02 and self.level < 1e-5:
+                        silent_since = silent_since or now
+                        if now - silent_since > 1.5:
+                            self.mute_blocks = True
+                            self.set_mode("both", reason="esta tarjeta de sonido silencia también la captura")
+                    else:
+                        silent_since = None
+        finally:
+            if src:
+                src.close()
+            with self.lock:
+                self.thread = None
+
+    def set_mode(self, mode, reason=""):
+        if mode not in ("pc", "phone", "both"):
+            return False
+        self.mode = mode
+        if mode == "phone" and not self.mute_blocks:
+            if on_com(lambda: _set_mute(True), default=False):
+                self.we_muted = True
+        elif self.we_muted:
+            on_com(lambda: _set_mute(False))
+            self.we_muted = False
+            if mode == "phone":
+                self.mode = "both"
+        print(time.strftime("%H:%M:%S"), f"→ audio en: {self.mode}" + (f" ({reason})" if reason else ""))
+        return True
+
+    def status(self):
+        return {"mode": self.mode, "muteBlocks": self.mute_blocks, "clients": len(self.clients),
+                "level": round(self.level, 4), "error": self.err}
+
+
+def _set_mute(on):
+    ev = endpoint()
+    if not ev:
+        return False
+    ev.SetMute(1 if on else 0, None)
+    return True
+
+
+def _sessions_peak():
+    """Pico de las apps que suenan (antes del volumen/mute general)."""
+    try:
+        from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+        peak = 0.0
+        for s in AudioUtilities.GetAllSessions():
+            try:
+                m = s._ctl.QueryInterface(IAudioMeterInformation)
+                peak = max(peak, m.GetPeakValue())
+            except Exception:  # noqa: BLE001
+                pass
+        return peak
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+AUDIO = AudioHub()
+atexit.register(lambda: AUDIO.we_muted and on_com(lambda: _set_mute(False), timeout=2))
+
+
 _MOUSE = {"ldown": 0x2, "lup": 0x4, "rdown": 0x8, "rup": 0x10, "mdown": 0x20, "mup": 0x40}
 
 
@@ -711,6 +896,7 @@ def _state():
     st.update(focused_text())
     if STREAMER.clients:
         st["stream"] = STREAMER.stats
+    st["audio"] = AUDIO.status()
     return st
 
 
@@ -777,6 +963,42 @@ class Handler(BaseHTTPRequestHandler):
             STREAMER.unsubscribe()
             print(time.strftime("%H:%M:%S"), "→ streaming terminado")
 
+    def _audio(self):
+        """[4 bytes longitud][PCM float32 LE estéreo 48 kHz] cada 20 ms."""
+        if not AUDIO.available():
+            return self._send(501, {"error": "Falta numpy en el PC para el audio"})
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Expose-Headers", "X-Audio")
+        self.send_header("X-Audio", f"f32le;{AUDIO_RATE};2")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+        item = AUDIO.subscribe()
+        q, ev = item
+        print(time.strftime("%H:%M:%S"), "→ audio hacia el celular")
+        try:
+            while True:
+                if not ev.wait(2.0):
+                    if AUDIO.thread is None:
+                        break
+                    continue
+                ev.clear()
+                while q:
+                    data = q.popleft()
+                    self.wfile.write(struct.pack(">I", len(data)) + data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+        finally:
+            AUDIO.unsubscribe(item)
+            print(time.strftime("%H:%M:%S"), "→ audio terminado")
+
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
@@ -816,6 +1038,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True})
         if u.path == "/stream":
             return self._stream(q)
+        if u.path == "/audio":
+            return self._audio()
         if u.path == "/frame":
             res = frame_jpeg(q.get("w", "960"), q.get("q", "60"))
             if not res:
@@ -845,6 +1069,10 @@ class Handler(BaseHTTPRequestHandler):
             if a in ("seekfwd", "seekback"):
                 d = 10 if a == "seekfwd" else -10
                 on_com(lambda: seek(d))
+            elif a == "audioout":
+                if not AUDIO.set_mode(q.get("v", "")):
+                    return self._send(400, {"error": "modo"})
+                return self._send(200, {"ok": True, "audio": AUDIO.status()})
             elif a == "volset":
                 v = q.get("v", "50")
                 if not on_com(lambda: set_volume(v), default=False):

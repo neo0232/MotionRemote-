@@ -6,3 +6,4 @@ simplejpeg
 opencv-python-headless
 mss
 dxcam
+soundcard

@@ -922,6 +922,108 @@
   });
   renderProfiles(); renderMap(); refreshPads();
 
+
+  // ---------------- salida de audio: PC · Celular · Ambos (audio sin pérdida 48 kHz) ----------------
+  const hasNativeAudio = () => !!(window.Android && Android.audioStart);
+  let audioOut = 'pc';
+  try { audioOut = localStorage.getItem('mr.aout') || 'pc'; } catch (_) {}
+  const OUT_LABEL = { pc: '🔊 PC', phone: '🔊 Celular', both: '🔊 Ambos' };
+  // Selección inicial: solo se mantiene si el audio ya está sonando en el celular (no arranca solo)
+  {
+    let running = false;
+    try { running = hasNativeAudio() && JSON.parse(Android.audioStatus()).status !== 'stopped'; } catch (_) {}
+    if (!running) audioOut = 'pc';
+    document.querySelectorAll('#aoutSeg .mk-seg__btn').forEach((b) => b.classList.toggle('is-active', b.dataset.out === audioOut));
+  }
+  const aoutSeg = MK.segmented($('aoutSeg'), { onChange: (label, b) => setAudioOut(b.dataset.out, true) });
+  // Respaldo para navegador (sin la app nativa): Web Audio con colchón de ~80 ms
+  let web = null;
+  async function webAudioStart() {
+    if (web) return;
+    const ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive', sampleRate: 48000 });
+    const ctl = new AbortController();
+    web = { ctx, ctl, t: 0, level: 0, status: 'connecting' };
+    try { await ctx.resume(); } catch (_) {}
+    try {
+      const r = await fetch(`http://${cfg.host}/audio?k=${encodeURIComponent(cfg.pin)}`, { signal: ctl.signal, cache: 'no-store' });
+      if (!r.ok || !r.body) throw new Error('http');
+      web.status = 'playing';
+      const reader = r.body.getReader();
+      let buf = new Uint8Array(1 << 16), len = 0;
+      for (;;) {
+        const { value, done } = await reader.read(); if (done) break;
+        if (len + value.length > buf.length) { const nb = new Uint8Array(Math.max(buf.length * 2, len + value.length)); nb.set(buf.subarray(0, len)); buf = nb; }
+        buf.set(value, len); len += value.length;
+        let off = 0;
+        while (len - off >= 4) {
+          const n = ((buf[off] << 24) | (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3]) >>> 0;
+          if (len - off - 4 < n) break;
+          const pcm = new Float32Array(buf.slice(off + 4, off + 4 + n).buffer); off += 4 + n;
+          const frames = pcm.length / 2, ab = ctx.createBuffer(2, frames, 48000);
+          const L = ab.getChannelData(0), R = ab.getChannelData(1); let pk = 0;
+          for (let i = 0; i < frames; i++) { L[i] = pcm[2 * i]; R[i] = pcm[2 * i + 1]; if (i % 16 === 0) pk = Math.max(pk, Math.abs(L[i])); }
+          web.level = pk;
+          const now = ctx.currentTime;
+          if (web.t < now + 0.02) web.t = now + 0.08;          // vacío: rearmamos el colchón
+          if (web.t > now + 0.3) continue;                     // demasiado retraso: saltamos
+          const src = ctx.createBufferSource(); src.buffer = ab; src.connect(ctx.destination); src.start(web.t); web.t += frames / 48000;
+        }
+        if (off) { buf.copyWithin(0, off, len); len -= off; }
+      }
+    } catch (_) { if (web) web.status = 'error:red'; }
+  }
+  function webAudioStop() { if (!web) return; try { web.ctl.abort(); web.ctx.close(); } catch (_) {} web = null; }
+
+  const audioStartLocal = () => { if (hasNativeAudio()) Android.audioStart(cfg.host, cfg.pin); else webAudioStart(); };
+  const audioStopLocal = () => { if (hasNativeAudio()) Android.audioStop(); else webAudioStop(); };
+  function audioLocalStatus() {
+    if (hasNativeAudio()) { try { return JSON.parse(Android.audioStatus()); } catch (_) { return { status: 'stopped' }; } }
+    return web ? { status: web.status, latency: Math.round(((web.t - web.ctx.currentTime) + web.ctx.baseLatency) * 1000), level: web.level } : { status: 'stopped' };
+  }
+
+  async function setAudioOut(mode, fromUser = false) {
+    if (!hasCfg() || isRoku()) return;
+    audioOut = mode; try { localStorage.setItem('mr.aout', mode); } catch (_) {}
+    $('fsAudio').textContent = OUT_LABEL[mode];
+    if (fromUser) haptic(10);
+    if (mode === 'pc') { audioStopLocal(); await api('/cmd', { a: 'audioout', v: 'pc' }).catch(() => {}); }
+    else {
+      audioStartLocal();
+      setTimeout(() => api('/cmd', { a: 'audioout', v: mode }).catch(() => {}), mode === 'phone' ? 700 : 0);
+      if (fromUser) toast(mode === 'phone' ? 'El audio pasa al celular' : 'El audio suena en el PC y en el celular');
+    }
+    renderAudio();
+  }
+
+  let lastServerAudio = null;
+  function renderAudio(serverAudio) {
+    if (serverAudio) lastServerAudio = serverAudio;
+    const sa = lastServerAudio || {}, la = audioLocalStatus();
+    const el = $('aoutStatus'); el.className = '';
+    const meter = $('ameter').parentNode;
+    if (audioOut === 'pc') { el.textContent = 'El audio suena en el PC'; meter.classList.remove('on'); return; }
+    meter.classList.toggle('on', la.status === 'playing');
+    $('ameter').style.width = Math.min(100, Math.round((la.level || 0) * 140)) + '%';
+    if (sa.error) { el.textContent = sa.error; el.classList.add('warn'); return; }
+    if (la.status === 'playing') {
+      el.textContent = `Hi-Fi 48 kHz · sin pérdida · ${la.latency || '~'} ms` + (sa.muteBlocks && audioOut === 'phone' ? ' · también en el PC' : '');
+      el.classList.add(sa.muteBlocks && audioOut === 'phone' ? 'warn' : 'ok');
+    } else if (String(la.status).startsWith('error')) { el.textContent = la.status.includes('PIN') ? 'PIN incorrecto' : 'Reconectando audio…'; el.classList.add('warn'); }
+    else el.textContent = 'Conectando audio…';
+    if (sa.muteBlocks && audioOut === 'phone' && !renderAudio.warned) {
+      renderAudio.warned = true;
+      toast('Tu tarjeta de sonido no deja silenciar el PC sin cortar el envío: el audio sonará en ambos. Baja el volumen de los altavoces.', true, 7000);
+    }
+  }
+  setInterval(() => { if (audioOut !== 'pc') renderAudio(); }, 500);
+  $('fsAudio').textContent = OUT_LABEL[audioOut];
+  $('fsAudio').addEventListener('pointerdown', (e) => e.stopPropagation());
+  $('fsAudio').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const order = ['pc', 'phone', 'both'], next = order[(order.indexOf(audioOut) + 1) % 3];
+    aoutSeg.select(order.indexOf(next));
+  });
+
   // ---------------- sondeo ----------------
   let pollT = 0, fails = 0;
   async function poll() {
@@ -935,7 +1037,7 @@
       fails = 0; setOnline(true);
       const st = r.body;
       if (st.busy) { pollT = setTimeout(poll, 800); return; }
-      renderMeta(st); renderVolume(st); onFocusState(st);
+      renderMeta(st); renderVolume(st); onFocusState(st); if (st.audio) renderAudio(st.audio);
       if (typeof st.playing === 'boolean' && Date.now() > ignorePlayUntil) setPlaying(st.playing);
       const hasTl = st.duration > 0;
       $('progress').classList.toggle('is-off', !hasTl);

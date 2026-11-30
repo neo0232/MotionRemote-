@@ -8,6 +8,7 @@ Controla los reproductores de tu PC con Windows desde el celular: play/pausa, an
 
 ## Vista previa, mandos y escáner
 - **Vista previa de la pantalla del PC a 60 fps** (captura DXGI por GPU + JPEG turbo + stream continuo) en 540p/720p/1080p/nativa, con pantalla completa (Control › Pantalla); tocar la imagen hace clic en ese punto, mantener = clic derecho, 2 dedos = desplazar.
+- **Audio del PC en el celular, sin pérdida** (WASAPI loopback, PCM 48 kHz estéreo 32-bit, ~80 ms): salida PC / Celular / Ambos; en el celular sigue sonando con la pantalla apagada.
 - **Mandos DualShock 4, DualSense y Xbox** conectados por Bluetooth al celular: botones y sticks configurables, perfiles (Multimedia, Ratón y teclado, Roku TV y los tuyos) y un perfil distinto para PC y para TV.
 - **Escáner del Wi-Fi**: lista todos los equipos de la red (router, PCs, TVs, Chromecast, iPhone, impresoras, cámaras…) y marca los compatibles.
 
